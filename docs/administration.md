@@ -4,14 +4,20 @@ Use an account authorized for the target installation. Administrative commands m
 selected by `DATABASE_URL`; verify the target before editing or deleting data. Run local examples
 from the **Server repository root**, and keep local logs/test data in ignored `build/`.
 
-## Changing your own password
+## Entra accounts and migration
+
+On the VM, run `bash deploy/manage-entra.sh /etc/lem/dev.env entra plan` for a read-only directory match for each active restored account. Use the pilot environment file on that VM. Confirm the email, local UUID, role and directory Object ID before running `entra bind UUID --email EMAIL --role ROLE --object-id OID` with the same wrapper. An approved account keeps its reports, assignments and legacy password hash. Correct historical emails from the shell after checking the account holder. Bindings use the tenant and object IDs; an email alone grants no access.
+
+For a new administrator use `entra create --role admin --email EMAIL` on the shell. An administrator can create a technician by email in the app. Invite external clients through Entra B2B first, then use `entra create --role client --email EMAIL`, `entra grant-contract USER CONTRACT` and `entra publish REPORT` to expose an approved closed revision in the browser portal. Entra assignment and LEM permissions are separate. Changing authentication mode invalidates previous sessions. Set the server mode explicitly when returning to legacy.
+
+## Changing your own password (legacy)
 
 Technicians and administrators can open **Conta e ligação → Alterar a minha password**.
 Enter the current password, enter the new password twice (12–200 characters) and select
 **Guardar password**. The current session stays active with its original expiry. Other
 devices must sign in again. The server records the account ID and `user.password.change`.
 
-## Technician password reset in the app
+## Technician password reset in the app (legacy)
 
 An authenticated administrator can open **Gestão → Contas e acessos**, select a technician and
 choose **Repor password do técnico…**. Enter the new password twice (12–200 characters).

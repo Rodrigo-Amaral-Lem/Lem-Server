@@ -11,7 +11,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 # Membership removals require the latest observed revision after a recovery.
 MINIMUM_CLIENT = "0.11.2"
 HEADER = "X-Lem-Client-Version"
@@ -26,7 +26,9 @@ def version_tuple(value):
 
 
 class ClientPolicy:
-    def __init__(self):
+    def __init__(self, auth_mode="legacy"):
+        self.auth_mode = auth_mode
+        floor = "0.12.1" if auth_mode == "entra" else MINIMUM_CLIENT
         self.minimum = os.getenv("LEM_MIN_CLIENT_VERSION", MINIMUM_CLIENT)
         self.latest = os.getenv("LEM_LATEST_CLIENT_VERSION", VERSION)
         self.update_url = os.getenv("LEM_UPDATE_URL", "")
@@ -38,8 +40,8 @@ class ClientPolicy:
         # A stale deployment can still name a release without the draft deletion guard.
         # Keep valid operator limits. An obsolete ceiling below the protocol floor
         # cannot admit any supported client, so use the shipped release instead.
-        if low < version_tuple(MINIMUM_CLIENT):
-            self.minimum = MINIMUM_CLIENT
+        if low < version_tuple(floor):
+            self.minimum = floor
         if high < version_tuple(self.minimum):
             self.latest = VERSION
         if self.update_url:
@@ -61,6 +63,7 @@ class ClientPolicy:
             message = "A app está atualizada e é compatível com o servidor."
         return dict(
             policy_version=1,
+            auth_mode=self.auth_mode,
             current_version=version or "",
             minimum_version=self.minimum,
             latest_version=self.latest,

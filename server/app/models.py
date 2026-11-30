@@ -64,6 +64,28 @@ class SessionToken(Base):
     expires: Mapped[str] = mapped_column(String(50))
 
 
+class EntraIdentity(Base):
+    __tablename__ = "entra_identities"
+    __table_args__ = (UniqueConstraint("tenant_id", "object_id"),)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36))
+    object_id: Mapped[str] = mapped_column(String(36))
+
+
+class AuthInstallation(Base):
+    __tablename__ = "auth_installation"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scope: Mapped[str] = mapped_column(Text)
+
+
+class ClientPublication(Base):
+    """An operator publishes one closed revision to the assigned contract clients."""
+    __tablename__ = "client_publications"
+    report_id: Mapped[str] = mapped_column(ForeignKey("reports.id", ondelete="CASCADE"), primary_key=True)
+    contract_id: Mapped[str] = mapped_column(ForeignKey("contracts.id", ondelete="CASCADE"))
+    revision: Mapped[int] = mapped_column(Integer)
+
+
 class Contract(Base):
     __tablename__ = "contracts"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

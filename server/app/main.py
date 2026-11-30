@@ -50,6 +50,7 @@ from .models import (
     Audit,
     now,
 )
+from . import account_identity
 from .security import hash_password, verify, digest, LoginLimiter
 from .request_limits import RequestBodyLimit
 from .compatibility import ClientPolicy, VERSION
@@ -184,27 +185,12 @@ class DetachedMembership(Exception):
 
 
 def create_app(url=None, bootstrap=True):
+    mode = account_identity.auth_mode()
+    scope = account_identity.session_scope(mode)
     engine, Factory = database(url)
     work_orders.recover_purged_intervention_items(Factory)
-    if bootstrap:
-        with Factory() as db:
-            if not db.scalar(select(User).limit(1)):
-                password = os.getenv("ADMIN_PASSWORD", "")
-                if not password:
-                    raise RuntimeError(
-                        "Defina ADMIN_PASSWORD (mínimo 12 caracteres) para criar o administrador"
-                    )
-                db.add(
-                    User(
-                        id=uid(),
-                        email=os.getenv("ADMIN_EMAIL", "admin@lem.pt").lower(),
-                        name=(os.getenv("ADMIN_NAME", "Administrador").strip() or "Administrador"),
-                        password=hash_password(password),
-                        role="admin",
-                    )
-                )
-                db.commit()
-    policy = ClientPolicy()
+    policy = ClientPolicy(mode)
+    federation_keys = None
 
     @asynccontextmanager
     async def lifespan(app):
@@ -222,12 +208,14 @@ def create_app(url=None, bootstrap=True):
                 except asyncio.TimeoutError:
                     pass
 
-        task = asyncio.create_task(sweep())
+        tasks = [asyncio.create_task(sweep())]
+        if federation_keys is not None:
+            tasks.append(asyncio.create_task(federation_keys.maintain(stop)))
         try:
             yield
         finally:
             stop.set()
-            await task
+            await asyncio.gather(*tasks)
             evidence_cache.close()
 
     def compatible_client(
@@ -326,7 +314,7 @@ def create_app(url=None, bootstrap=True):
             begin_credential_write(db)
         db.info["client_platform"] = request.headers.get("X-Lem-Client-Platform", "")
         db.info["order_catalogue"] = request.headers.get("X-Lem-Work-Orders") == "1"
-        token = db.get(SessionToken, digest(auth.credentials))
+        token = account_identity.lookup_session(db, scope, auth.credentials)
         if not token or token.expires <= now():
             raise HTTPException(401, "Sessão expirada; entre novamente")
         # Take the required lock immediately. Two simultaneous changes must
@@ -499,7 +487,10 @@ def create_app(url=None, bootstrap=True):
         return policy.evaluate(request.headers.get("X-Lem-Client-Version"))
 
     # Normalize identity before all rate limits and run scrypt even for absent users.
-    @app.post("/api/login")
+    def legacy_route(decorator):
+        return decorator if mode == "legacy" else lambda function: function
+
+    @legacy_route(app.post("/api/login"))
     def login(body: Login, request: Request, response: Response, db=Depends(db_dep)):
         email = body.email.strip().lower()
         limiter.consume(request.client.host if request.client else "", email)
@@ -508,6 +499,7 @@ def create_app(url=None, bootstrap=True):
         # User lock so an issued token lands wholly before or after revocation.
         db.scalar(select(AccountAdminLock.id).where(AccountAdminLock.id == 1)
                   .with_for_update(read=True))
+        account_identity.check_active(db, scope)
         user = db.scalar(select(User).where(User.email == email).with_for_update(read=True))
         valid = verify(body.password, user.password if user else dummy_password)
         if not user or user.role not in ("admin", "tech") or not valid:
@@ -535,11 +527,11 @@ def create_app(url=None, bootstrap=True):
         u=Depends(user_dep),
         db=Depends(db_dep),
     ):
-        db.execute(delete(SessionToken).where(SessionToken.digest == digest(auth.credentials)))
+        db.execute(delete(SessionToken).where(SessionToken.digest == account_identity.token_digest(scope, auth.credentials)))
         db.commit()
         return {"ok": True}
 
-    @app.put("/api/account/password")
+    @legacy_route(app.put("/api/account/password"))
     def change_own_password(body: OwnPasswordChange, request: Request,
                             auth: HTTPAuthorizationCredentials = Depends(bearer), db=Depends(db_dep)):
         user = authenticated_user(request, auth, db, changing_password=True)
@@ -571,7 +563,7 @@ def create_app(url=None, bootstrap=True):
             for x in db.scalars(select(User).where(User.role.in_(("admin", "tech"))))
         ]
 
-    @app.post("/api/users")
+    @legacy_route(app.post("/api/users"))
     def add_user(body: NewUser, u=Depends(admin), db=Depends(db_dep)):
         if body.role not in ["admin", "tech"]:
             raise HTTPException(422, "Perfil inválido")
@@ -593,7 +585,7 @@ def create_app(url=None, bootstrap=True):
             raise HTTPException(409, "Email já existe") from None
         return {"id": v.id}
 
-    @app.put("/api/users/{user_id}/password")
+    @legacy_route(app.put("/api/users/{user_id}/password"))
     def reset_technician_password(user_id: str, body: ResetTechnicianPassword,
                                   u=Depends(admin), db=Depends(db_dep)):
         password = body.password.get_secret_value()
@@ -1981,4 +1973,27 @@ def create_app(url=None, bootstrap=True):
 
     interventions.register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, change_draft_owner)
     work_orders.register(app, db_dep, user_dep, admin, audit)
+    if mode == "entra":
+        from .entra_api import register
+        federation_keys = register(app, scope, db_dep, admin, audit, pdf, export_admission)
+
+    account_identity.activate(Factory, scope)
+    if bootstrap and mode == 'legacy':
+        with Factory() as db:
+            if not db.scalar(select(User).limit(1)):
+                password = os.getenv("ADMIN_PASSWORD", "")
+                if not password:
+                    raise RuntimeError(
+                        "Defina ADMIN_PASSWORD (mínimo 12 caracteres) para criar o administrador"
+                    )
+                db.add(
+                    User(
+                        id=uid(),
+                        email=os.getenv("ADMIN_EMAIL", "admin@lem.pt").lower(),
+                        name=(os.getenv("ADMIN_NAME", "Administrador").strip() or "Administrador"),
+                        password=hash_password(password),
+                        role="admin",
+                    )
+                )
+                db.commit()
     return app

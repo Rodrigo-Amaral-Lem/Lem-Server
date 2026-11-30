@@ -39,12 +39,12 @@ not use a reset to bypass an unexplained schema error.
 
 ## Authentication and permissions
 
-Except health and compatibility discovery, API requests require `X-Lem-Client-Version`; most also
+Native application requests, apart from health and compatibility discovery, require `X-Lem-Client-Version`; most also
 require `Authorization: Bearer <token>`. Client versions outside the configured **minimum-to-latest
 inclusive interval**, including missing/malformed/newer versions, receive 426. A token alone does
 not establish protocol compatibility.
 
-New logins receive a bearer token with a fixed 365-day lifetime from issuance in UTC. The server
+Entra sessions last eight hours. Legacy password logins issue a bearer token valid for 365 days. The server
 checks its expiry on every authenticated request and returns 401 for expired or revoked tokens.
 Existing tokens retain their original expiry. The [administration console](administration.md)
 can revoke one account's sessions or all sessions, including sessions saved by client apps.
@@ -67,11 +67,13 @@ are enabled only when `LEM_API_DOCS=1`.
 | Methods and paths | Purpose |
 | --- | --- |
 | GET `/api/health`, `/api/client-compatibility` | Public service/version-policy checks |
-| POST `/api/login`, `/api/logout` | Start/revoke a session |
+| POST `/api/login`, `/api/logout` | Legacy password login and native session logout |
+| GET `/auth/saml/metadata`, `/auth/saml/login`; POST `/auth/saml/acs` | Entra metadata, application-initiated sign-in and signed response handling |
+| POST `/api/entra/exchange`, `/api/entra/technicians` | Native PKCE exchange and administrator-only technician provisioning |
 | GET `/api/template` | Initial shared checklist |
-| GET/POST `/api/users` | Administrator account listing/creation |
-| PUT `/api/account/password` | Authenticated technician or administrator changes their own password with `current_password`, `new_password` and `confirmation`. Keeps the calling session and revokes the account’s other sessions. |
-| PUT `/api/users/{user_id}/password` | Administrator resets a technician's password and revokes all their sessions |
+| GET/POST `/api/users` | Administrator account listing and legacy account creation |
+| PUT `/api/account/password` | Legacy technician or administrator changes their own password with `current_password`, `new_password` and `confirmation`. Keeps the calling session and revokes the account’s other sessions. |
+| PUT `/api/users/{user_id}/password` | Legacy administrator resets a technician's password and revokes all their sessions |
 | GET/POST `/api/contracts` | Visible contracts / administrator creation |
 | PUT `/api/contracts/{cid}/presentation` | Administrator issuer/client-logo update with `base_revision` |
 | GET `/api/contracts/{cid}/presentation` | Current authorized contract presentation before online export |
@@ -230,7 +232,7 @@ an older DELETE receives 409. Missing revisions are treated as zero for original
 
 ### Checklist v8 migration and compatibility
 
-App/API 0.12.0 use v8. Clients on 0.11.2 remain compatible and receive an update notice. The server checks client compatibility on login and authenticated requests. Draft reads project v6 through v7 to v8 and v7 directly to v8. The next write persists the projection and moves the evidence checkpoints atomically with the revision check. Creating a correction upgrades its working copy and preserves the closed original. The server recalculates MAN.13 (mA) and MAN.20 (Ω) using MAN.11. MAN.12 and MAN.14 store integer milliseconds or NA. MAN.14 also records the technician’s result. See the [report contract](../../Common/docs/report-contract.md).
+App/API 0.13.0 use v8. Entra clients from 0.12.1 and legacy clients from 0.11.2 remain compatible and receive an update notice. The server checks client compatibility on login and authenticated requests. Draft reads project v6 through v7 to v8 and v7 directly to v8. The next write persists the projection and moves the evidence checkpoints atomically with the revision check. Creating a correction upgrades its working copy and preserves the closed original. The server recalculates MAN.13 (mA) and MAN.20 (Ω) using MAN.11. MAN.12 and MAN.14 store integer milliseconds or NA. MAN.14 also records the technician’s result. See the [report contract](../../Common/docs/report-contract.md).
 Sync can request `include_stored_payload=true` on a report GET. If the visible form has been
 projected, `stored_payload` provides the original answer snapshot for a lost evidence acknowledgement.
 Independent photo uploads also persist that migration before validating the projected checkpoint.

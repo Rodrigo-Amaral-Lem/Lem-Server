@@ -12,3 +12,9 @@ pillow==13.0.0
 
 defusedxml==0.7.1
 tzdata==2026.6
+
+python3-saml==1.16.0
+lxml==6.1.3
+xmlsec==1.3.18
+cryptography==50.0.2
+PyJWT==2.15.1

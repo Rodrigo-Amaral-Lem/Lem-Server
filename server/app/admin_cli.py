@@ -42,6 +42,8 @@ from .models import (
     Audit,
     now,
 )
+from . import account_identity, entra_cli
+from .models import AuthInstallation, EntraIdentity
 from .security import hash_password
 from .contract_trash import RETENTION, utc_now, purge_contract
 from .checklist import for_charger
@@ -74,7 +76,7 @@ def account(db, key, active=True, lock=None):
         # KEY SHARE checks during report cleanup. Never lock every admin row.
         query = query.with_for_update(read=lock == "read", key_share=lock == "write")
     user = db.scalar(query.execution_options(populate_existing=True))
-    if not user or (active and user.role not in ACTIVE):
+    if not user or (active and user.role not in (*ACTIVE, "client")):
         raise ValueError("Conta ativa inexistente: " + key)
     return user
 
@@ -175,8 +177,12 @@ def keep_last_admin(db, user, new_role):
 
 def user_commands(db, args):
     action = args.action
+    installation = db.get(AuthInstallation, 1)
+    if (account_identity.auth_mode() == "entra" or (installation and installation.scope != "legacy")):
+        if action in ("password", "password-hash", "create"):
+            raise ValueError("Utilize a gestão de identidades Entra nesta instalação.")
     if action == "list":
-        roles = (*ACTIVE, "deleted") if args.include_deleted else ACTIVE
+        roles = (*ACTIVE, "client", "deleted") if args.include_deleted else (*ACTIVE, "client")
         return [
             public_user(db, u)
             for u in db.scalars(select(User).where(User.role.in_(roles)).order_by(User.name))
@@ -290,6 +296,7 @@ def user_commands(db, args):
         user.name = "Conta eliminada"
         user.email = "deleted-" + user.id + "@invalid"
         user.password = hash_password(secrets.token_urlsafe(40))
+        db.execute(delete(EntraIdentity).where(EntraIdentity.user_id == user.id))
         user.role = "deleted"
         audit(db, "user.delete", user.id)
         return dict(
@@ -602,6 +609,7 @@ def charger_commands(db, args):
 def parser():
     p = argparse.ArgumentParser(description="LEM: administração local (use help para exemplos)")
     groups = p.add_subparsers(dest="group", required=True)
+    entra_cli.arguments(groups)
     users = groups.add_parser("users", help="Contas, perfis e passwords").add_subparsers(
         dest="action", required=True
     )
@@ -668,6 +676,7 @@ def execute(factory, args):
     with factory() as db:
         handlers = {
             "users": user_commands,
+            "entra": entra_cli.execute,
             "contracts": lambda d, a: contract_commands(d, a, factory),
             "reports": report_commands,
             "chargers": charger_commands,
@@ -678,6 +687,7 @@ def execute(factory, args):
 
 
 HELP = """Administração LEM — exemplos (IDs aceites onde indicado):
+entra plan | entra bind --help | entra create --help | entra grant-contract CLIENT_UUID CONTRACT_UUID | entra publish REPORT_UUID
 users list | users show EMAIL | users create --email EMAIL --name "Nome" --role admin --if-missing
 users update EMAIL --name "Nome" --email NOVO_EMAIL --role tech
 users assign EMAIL CONTRACT_ID | users unassign EMAIL CONTRACT_ID
@@ -705,7 +715,7 @@ def main(argv=None):
         try:
             emit(execute(factory, parser().parse_args(words)))
             return 0
-        except (ValueError, IntegrityError, OSError) as error:
+        except (ValueError, IntegrityError, OSError, account_identity.DirectoryError) as error:
             print(
                 "Erro: "
                 + (

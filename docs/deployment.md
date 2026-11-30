@@ -5,6 +5,25 @@ Run workstation commands from the **Server repository root**, which contains `se
 root, which has the same layout. Read [administration](administration.md) before operations
 affecting live data.
 
+## Entra behind BunkerWeb
+
+Use [compose.entra.yml](../deploy/compose.entra.yml) with the [development](../deploy/entra-dev.env.example) or [pilot](../deploy/entra-pilot.env.example) environment template. Keep the real environment file outside the checkout. Each VM has a separate database, project name, private address and Graph credential. Configure a URL-safe PostgreSQL password on first installation. Keep the existing database password when upgrading.
+
+BunkerWeb presents the publicly trusted TLS certificate for the selected hostname on port 4443 and forwards HTTP to that VM's private port 4443. Development targets `http://192.168.1.12:4443`. Restrict that listener to the proxy. Set a fixed public HTTPS origin matching the SAML Entity ID and ACS registered for that environment. Both environments can share one enterprise application and tenant. Entra must sign both the SAML response and assertion and include tenantid and objectidentifier. The worker refreshes IdP signing keys from the app-specific federation metadata URL hourly, accepts overlapping published keys and respects certificate and metadata expiry.
+
+Generate the Graph credential on each VM using `bash deploy/create-graph-certificate.sh NEW_DIRECTORY TENANT_ID GRAPH_CLIENT_ID`. Register only `graph-public.pem` on the Graph app with application permission `User.Read.All` and administrator consent. Set `LEM_GRAPH_FILE` to the corresponding private `graph.toml`. Give the API's container group read access (0640) and restrict its parent directory. Retain the previous Graph credential during rotation until an exact email lookup succeeds. The existing client-secret TOML format is also supported.
+
+Start the database first when restoring a dump. Confirm it is empty, restore the verified PostgreSQL custom dump in a single transaction, then start the API and proxy. From the Server root on the development VM:
+
+```bash
+dev() { sudo docker compose --env-file /etc/lem/dev.env -f deploy/compose.entra.yml "$@"; }
+dev config --quiet
+dev up -d --build --wait
+sudo bash deploy/manage-entra.sh /etc/lem/dev.env entra plan
+```
+
+Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. The client ceiling is 0.13.0 in both modes. Upgrade the server ceiling before distributing the new client. Legacy installations continue using the HTTPS Compose file below.
+
 ## Local development
 
 Use Python 3.12 (the container's runtime), a virtual environment and
@@ -58,7 +77,7 @@ runs the API as user `lem`.
 | `LEM_DOMAIN` | Proxy hostname; default `lem.rodrod.pt` |
 | `POSTGRES_PASSWORD` | Required database password; installer generates URL-safe hex |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | Initial account only; password must have at least 12 characters |
-| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Admitted version interval, defaults `0.11.2` / `0.12.0` |
+| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Admitted version interval, legacy defaults `0.11.2` / `0.13.0` |
 | `LEM_UPDATE_URL` | Optional HTTPS update/download instructions URL |
 | `LEM_EXPORT_CONCURRENCY`, `LEM_IMAGE_CONCURRENCY` | API admission slots; defaults 2/1, capped at 4/2 |
 | `LEM_DOWNLOAD_CONCURRENCY` | Simultaneous original-evidence responses per worker; default 8, capped at 16 |

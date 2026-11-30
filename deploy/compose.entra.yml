@@ -1,0 +1,48 @@
+# Run on the private VM behind BunkerWeb. Each VM has its own project and database.
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lem
+      POSTGRES_USER: lem
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U lem -d lem']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://lem:${POSTGRES_PASSWORD:?}@db:5432/lem
+      LEM_AUTH_MODE: entra
+      LEM_PUBLIC_ORIGIN: ${LEM_PUBLIC_ORIGIN:?}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?}
+      ENTRA_FEDERATION_METADATA_URL: ${ENTRA_FEDERATION_METADATA_URL:?}
+      LEM_GRAPH_CREDENTIAL: /run/secrets/graph
+      LEM_MIN_CLIENT_VERSION: 0.12.1
+      LEM_LATEST_CLIENT_VERSION: 0.13.0
+    secrets: [graph]
+    expose: ['8000']
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [api]
+    # Allow only the BunkerWeb proxy to reach this private VM listener.
+    ports: ['${LEM_VM_IP:?}:4443:4443']
+    volumes:
+      - ./Caddyfile.entra:/etc/caddy/Caddyfile:ro
+volumes:
+  pgdata:
+secrets:
+  graph:
+    file: ${LEM_GRAPH_FILE:?}

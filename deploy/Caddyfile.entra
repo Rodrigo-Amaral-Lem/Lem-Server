@@ -1,0 +1,9 @@
+http://:4443 {
+	request_body {
+		max_size 65MB
+	}
+	reverse_proxy api:8000 {
+		# BunkerWeb terminates public HTTPS before forwarding to the private VM.
+		header_up X-Forwarded-Proto https
+	}
+}
