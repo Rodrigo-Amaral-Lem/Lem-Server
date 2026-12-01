@@ -23,7 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
-from sqlalchemy import select, update, delete, func, literal
+from sqlalchemy import select, update, delete, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
@@ -1486,14 +1486,7 @@ def create_app(url=None, bootstrap=True):
 
     def owner_choices(db, report):
         cid = db.get(Charger, report.charger_id).contract_id
-        recovery = report.status == "draft" and db.scalar(
-            select(literal(report.id).in_(work_orders.recovery_draft_ids()))
-        )
-        return select(User).where(User.role.in_(("admin", "tech"))).where(
-            (User.role == "admin")
-            | User.id.in_(select(Assignment.user_id).where(Assignment.contract_id == cid))
-            | work_orders.eligible_owner(User.id, report.charger_id, report.id, recovery=recovery)
-        )
+        return work_orders.report_owner_choices(db, report, cid)
 
     @app.get("/api/reports/{rid}/owners")
     def report_owners(rid: str, u=Depends(admin), db=Depends(db_dep)):
@@ -1780,6 +1773,20 @@ def create_app(url=None, bootstrap=True):
         # acknowledge newer report answers the client has never received.
         if not p:
             return {"id": pid, "deleted": True, "revision": base_revision}
+        # A direct removal from a correction draft can still have a current or
+        # historical signature pointing at the cloned PNG. Unlink it in the
+        # same revision as the attachment so readers get a consistent draft.
+        changes = {"revision": base_revision + 1, "updated": now()}
+        signature_changes = {}
+        for field in ("signatures", "legacy_signatures"):
+            signatures = r.payload.get(field)
+            if isinstance(signatures, dict):
+                kept = {key: entry for key, entry in signatures.items()
+                        if not (isinstance(entry, dict) and entry.get("photo_id") == pid)}
+                if len(kept) != len(signatures):
+                    signature_changes[field] = kept
+        if signature_changes:
+            changes["payload"] = {**r.payload, **signature_changes}
         changed = db.execute(
             update(Report)
             .where(
@@ -1788,7 +1795,7 @@ def create_app(url=None, bootstrap=True):
                 Report.revision == base_revision,
                 Report.status == "draft",
             )
-            .values(revision=base_revision + 1, updated=now())
+            .values(**changes)
             .execution_options(synchronize_session=False)
         )
         if changed.rowcount != 1:

@@ -88,7 +88,7 @@ def execute(db, args):
         audit(db, "entra." + args.action, user.id + ":" + args.contract)
         return dict(user=user.id, contract=args.contract)
 
-    report = locked_report(db, args.report)
+    report = locked_report(db, args.report, transferring=False)
     publication = db.get(ClientPublication, report.id)
     if args.action == "publish":
         if report.status != "closed":

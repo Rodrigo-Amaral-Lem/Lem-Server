@@ -101,7 +101,8 @@ def test_remove_cloned_evidence_without_reading_its_bytes(correction_case):
         event.remove(engine, 'before_cursor_execute', record)
     assert result.status_code == 200, result.text
     assert not any('photos.data' in query for query in queries)
-    assert c.get(f'/api/reports/{draft["id"]}', headers=headers).json()['photos'] == []
+    saved = c.get(f'/api/reports/{draft["id"]}', headers=headers).json()
+    assert saved['photos'] == [] and saved['payload']['signatures'] == {}
     assert c.get(f'/api/reports/{original["id"]}', headers=headers).json() == original
 
 

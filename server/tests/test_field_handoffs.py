@@ -303,6 +303,36 @@ def test_transfer_between_current_crew_members(field):
     assert ok(api.put(path, headers=second, json={**body, "base_revision": 2}))["revision"] == 3
 
 
+@pytest.mark.parametrize("kind", ["preventive", "corrective"])
+def test_console_handoff_keeps_the_original_visit_grant(field, kind):
+    from app.models import Assignment
+    from test_admin_cli import command
+
+    api, admin, charger, app = field
+    first_id, first = account(api, admin, "first-visit")
+    partner_id, partner = account(api, admin, "same-visit")
+    next_id, _ = account(api, admin, "next-visit")
+    target = charger["id"] if kind == "preventive" else intervention(api, admin, charger, kind)[0]
+    order, item, _ = plan(api, admin, [first_id, partner_id], target)
+    rid = str(uuid4())
+    path = f"/api/reports/{rid}"
+    ok(api.put(path, headers=first, json=draft_body(target, item)))
+    photo, original = add_photo(api, first, path)
+    mark_impeded(api, order, item, first)
+    plan(api, admin, [next_id], target)
+
+    with pytest.raises(ValueError):
+        command(app, ["reports", "owner", rid, next_id])
+    assert ok(api.get(path, headers=first))["revision"] == 1
+    assert command(app, ["reports", "owner", rid, partner_id])["revision"] == 2
+    recovered = ok(api.get(path, headers=partner))
+    assert recovered["work_item_id"] == item and recovered["work_item_recovery"]
+    assert recovered["payload"]["answers"]["FIN.03"]["notes"] == OBSERVATION
+    assert api.get(photo, headers=partner).content == original
+    with app.state.factory() as db:
+        assert db.scalar(select(Assignment.user_id).where(Assignment.user_id == partner_id)) is None
+
+
 def test_individual_handoff_preserves_draft_and_serializes_competing_office_users(field):
     api, admin, charger, app = field
     old_owner, outgoing = account(api, admin, "outgoing")

@@ -10,7 +10,7 @@ from sqlalchemy import case, delete, func, literal, select
 from sqlalchemy.orm import aliased, selectinload
 
 from .import_profiles import normalize_contract_notes
-from .models import (Audit, Charger, Contract, ContractTrash, CorrectiveContract, DataMigration, DeletedIntervention,
+from .models import (Assignment, Audit, Charger, Contract, ContractTrash, CorrectiveContract, DataMigration, DeletedIntervention,
                      DeletedWorkOrder, ExpiredVisitDraft, Intervention, NoticeReceipt, Photo, Report, ReportCorrection, User, WorkAssignee,
                      WorkItem, WorkItemDraft, WorkNotice, WorkOrder, WorkOrderCancellation, RemovedCharger, attached_charger, now)
 from .stations import lock_catalogue
@@ -62,9 +62,17 @@ def assigned_items(user_id, *, writable=False, report_id=None, prospective_owner
     return query
 
 
-def eligible_owner(user_id, target, report_id, *, recovery):
-    return literal(target).in_(assigned_items(user_id, writable=not recovery, report_id=report_id,
-                                               prospective_owner=recovery).correlate(User))
+def report_owner_choices(db, report, contract_id):
+    recovery = report.status == "draft" and db.scalar(
+        select(literal(report.id).in_(recovery_draft_ids()))
+    )
+    grants = assigned_items(User.id, writable=report.status == "draft" and not recovery,
+                            report_id=report.id, prospective_owner=True).correlate(User)
+    return select(User).where(User.role.in_(("admin", "tech"))).where(
+        (User.role == "admin")
+        | User.id.in_(select(Assignment.user_id).where(Assignment.contract_id == contract_id))
+        | literal(report.charger_id).in_(grants)
+    )
 
 
 def notice(db, order, recipients, kind, message, day=None):

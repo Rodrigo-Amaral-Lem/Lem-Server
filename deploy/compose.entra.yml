@@ -30,7 +30,7 @@ services:
       ENTRA_FEDERATION_METADATA_URL: ${ENTRA_FEDERATION_METADATA_URL:?}
       LEM_GRAPH_CREDENTIAL: /run/secrets/graph
       LEM_MIN_CLIENT_VERSION: 0.12.1
-      LEM_LATEST_CLIENT_VERSION: 0.13.0
+      LEM_LATEST_CLIENT_VERSION: 0.14.0
     secrets: [graph]
     expose: ['8000']
   proxy:

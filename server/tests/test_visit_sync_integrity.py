@@ -99,6 +99,44 @@ def test_closed_manifest_cannot_gain_an_inflight_photo(signed, monkeypatch):
     assert closed["revision"] == reread["revision"] == 3
 
 
+@pytest.mark.parametrize("unlink_first", [False, True], ids=["direct-delete", "app-sequence"])
+def test_signature_removal_keeps_draft_and_evidence_in_sync(signed, unlink_first):
+    client, admin, _, path, body = signed
+    payload = body["payload"]
+    signature = payload["signatures"]["FIN.02"]
+    photo_id = signature["photo_id"]
+    other = {"answers": {}}
+    retained_id = add_signature(client, admin, path.rsplit("/", 1)[1], other, revision=body["base_revision"])
+    retained = other["signatures"]["FIN.02"]
+    payload["legacy_signatures"] = {"older": signature, "retained": retained}
+
+    # The app unlinks matching references in the preceding answers PUT.
+    # Direct evidence clients can also remove an attachment from a correction draft.
+    if unlink_first:
+        del payload["signatures"]["FIN.02"]
+        del payload["legacy_signatures"]["older"]
+    saved = client.put(path, json=body, headers=admin)
+    saved.raise_for_status()
+    revision = saved.json()["revision"]
+    photo_path = path + "/photos/" + photo_id
+    removed = client.delete(photo_path, params={"base_revision": revision}, headers=admin)
+    removed.raise_for_status()
+    assert removed.json()["revision"] == revision + 1
+
+    # A client that missed the response reads the new state before retrying.
+    stale = client.put(path, json={**body, "base_revision": revision}, headers=admin)
+    assert stale.status_code == 409
+    draft = client.get(path, headers=admin).json()
+    assert draft["payload"]["signatures"] == {}
+    assert draft["payload"]["legacy_signatures"] == {"retained": retained}
+    assert draft["payload"]["answers"] == saved.json()["payload"]["answers"]
+    assert [photo["id"] for photo in draft["photos"]] == [retained_id]
+    assert draft["revision"] == revision + 1
+    retry = client.delete(photo_path, params={"base_revision": draft["revision"]}, headers=admin)
+    retry.raise_for_status()
+    assert retry.json() == removed.json()
+
+
 def test_ordinary_closure_compares_authoritative_instants(signed):
     client, admin, _, path, body = signed
     body["status"] = "closed"

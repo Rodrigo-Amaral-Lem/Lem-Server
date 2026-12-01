@@ -39,6 +39,24 @@ def read(client, headers):
     return response.json()
 
 
+def test_excel_error_cells_block_catalogue_and_contract_imports(setup):
+    client, admin, contract, _ = setup
+    windows = {**admin, "X-Lem-Client-Platform": "windows"}
+    cid = contract["id"]
+    original = excel(("PCVE-01", "Âncora Charging / estação"))
+    upload(client, admin, cid, True, original).raise_for_status()
+    before = read(client, admin)
+    work = excel(("PCVE-01", "Updated"), ("#REF!", "New"), ("PCVE-02", "#N/A"))
+    for send in (lambda commit: station_import(client, windows, work, commit=commit),
+                 lambda commit: upload(client, admin, cid, commit, work)):
+        preview = send(False)
+        preview.raise_for_status()
+        errors = [(error["cell"], error["field"]) for error in preview.json()["errors"]]
+        assert errors == [("A3", "external_id"), ("B4", "model")]
+        assert send(True).status_code == 422
+        assert read(client, admin) == before
+
+
 def second_contract(client, headers):
     response = client.post("/api/contracts", headers=headers,
                            json={"company": "Galp", "year": 2026, "semester": 2, "kind": "TRE"})

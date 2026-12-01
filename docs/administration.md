@@ -71,6 +71,11 @@ Do not use the bootstrap module merely to change an existing account.
 | `chargers add CONTRACT_ID --external-id ID --set model=MODEL` | Add a membership/station |
 | `chargers update CONTRACT_ID CHARGER_UUID --details-json FILE` | Merge a JSON patch into charger details |
 
+For a recovery draft, `reports owner` checks the recipient's access to the original visit. A colleague
+assigned to that visit can receive the draft with that grant alone. Assignment only to a later visit
+to the same charger is insufficient. Use `--assign-access` only when you intend to grant access to
+the entire preventive contract.
+
 Account creation supports `--if-missing`. Creation/password commands accept `--generate`; printing
 generated credentials requires `--show-password`. Account/role changes protect the last active
 administrator. Destructive commands have confirmation prompts; `APAGAR` is not a preview mode. Do
@@ -108,7 +113,10 @@ The built-in `lem-stations-v1` profile recognizes the **Station ID** layout. Req
 are Station ID, Morada, CCDR, Fabricante and Tomadas / Fichas. Nº(s) Série, Modelo, Fornecimento de
 Energia, Potência (kVA) and Limitação de Potência (kVA) may be empty, as may Código Postal, Latitude,
 Longitude and CPE Associado. Keep all template headers in their expected columns, including those
-whose values are optional. Model (EST.03) and serial number (EST.04) must be filled in the report
+whose values are optional. If preview identifies an Excel error such as `#REF!` in a mapped field,
+correct the indicated cell before confirming. One error blocks the entire batch. Contract imports
+also check the **Notas** cell. A literal text cell containing the same characters remains valid.
+Model (EST.03) and serial number (EST.04) must be filled in the report
 before closure; drafts can retain these answers empty. The exact field/header mapping is maintained in
 [import_profiles.py](../server/app/import_profiles.py), not in a separate versioned document.
 

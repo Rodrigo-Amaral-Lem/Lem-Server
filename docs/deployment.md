@@ -22,7 +22,7 @@ dev up -d --build --wait
 sudo bash deploy/manage-entra.sh /etc/lem/dev.env entra plan
 ```
 
-Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. The client ceiling is 0.13.0 in both modes. Upgrade the server ceiling before distributing the new client. Legacy installations continue using the HTTPS Compose file below.
+Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. The client ceiling is 0.14.0 in both modes. Upgrade the server ceiling before distributing the new client. Legacy installations continue using the HTTPS Compose file below.
 
 ## Local development
 
@@ -77,7 +77,7 @@ runs the API as user `lem`.
 | `LEM_DOMAIN` | Proxy hostname; default `lem.rodrod.pt` |
 | `POSTGRES_PASSWORD` | Required database password; installer generates URL-safe hex |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | Initial account only; password must have at least 12 characters |
-| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Admitted version interval, legacy defaults `0.11.2` / `0.13.0` |
+| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Admitted version interval, legacy defaults `0.11.2` / `0.14.0` |
 | `LEM_UPDATE_URL` | Optional HTTPS update/download instructions URL |
 | `LEM_EXPORT_CONCURRENCY`, `LEM_IMAGE_CONCURRENCY` | API admission slots; defaults 2/1, capped at 4/2 |
 | `LEM_DOWNLOAD_CONCURRENCY` | Simultaneous original-evidence responses per worker; default 8, capped at 16 |

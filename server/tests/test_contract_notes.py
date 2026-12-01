@@ -44,6 +44,22 @@ def send_book(client, headers, path, data, *, commit=True, columns=None):
     return response.json()
 
 
+def test_typed_excel_error_in_notes_is_distinct_from_literal_text():
+    data = book("#N/A")
+    mapping = {"sheet": "Stations"}
+    error, = parse(data, mapping)["errors"]
+    assert (error["cell"], error["field"]) == ("O2", "contract_notes")
+    catalogue = parse(data, mapping, contract_notes=False)
+    assert not catalogue["errors"] and "contract_notes" not in catalogue["records"][0]
+
+    workbook = openpyxl.load_workbook(BytesIO(data))
+    workbook.active["O2"].data_type = "s"
+    output = BytesIO()
+    workbook.save(output)
+    result = parse(output.getvalue(), mapping)
+    assert result["errors"] == [] and result["records"][0]["contract_notes"] == "#N/A"
+
+
 def test_contract_import_scope_and_legacy_reimport(setup):
     client, admin, contract, _ = setup
     cid, other = contract["id"], second_contract(client, admin)

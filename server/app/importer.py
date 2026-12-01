@@ -203,6 +203,9 @@ def parse(data, mapping, *, contract_notes=True):
             if key not in FIELDS and not key.startswith("extra."):
                 raise HTTPException(422, f"Atributo não permitido: {key}")
             indexes[key] = header.index(label)
+        imported_cells = dict(indexes)
+        if contract_notes and note_index is not None:
+            imported_cells["contract_notes"] = note_index
         records = []
         seen = set()
         errors = []
@@ -237,6 +240,17 @@ def parse(data, mapping, *, contract_notes=True):
                                    "error": f"{cell}: recalcule a fórmula de Notas e guarde o Excel."})
                     continue
                 note = normalize_contract_notes("" if raw is None else str(raw))
+            # Excel error cells carry strings such as #REF! even in data-only mode.
+            # Check the stored type so deliberately entered text remains valid.
+            row_errors = []
+            for field, column in imported_cells.items():
+                if column < len(values) and values[column].data_type == "e":
+                    cell = values[column]
+                    row_errors.append({"row": num, "cell": cell.coordinate, "field": field,
+                                       "error": f"{cell.coordinate}: corrija o erro do Excel ({cell.value})."})
+            if row_errors:
+                errors.extend(row_errors)
+                continue
             if not note and not any(c.value is not None and str(c.value).strip()
                                     for i, c in enumerate(relevant) if i != note_index):
                 continue

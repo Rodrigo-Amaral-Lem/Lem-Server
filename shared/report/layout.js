@@ -5,6 +5,13 @@ function renderReport(report, styles, host) {
     "use strict";
     var snapshot = report.snapshot || {}, charger = snapshot.charger || {}, contract = snapshot.contract || {};
     var payload = report.payload || {}, answers = payload.answers || {};
+    // Historical signatures retain their old question keys when the evidence moves
+    // to ANT checkpoints. The photo ID still identifies the signed image.
+    var historicalSignatures = Object.create(null);
+    Object.keys(payload.legacy_signatures || {}).forEach(function(key) {
+        var entry = payload.legacy_signatures[key];
+        if (entry && entry.photo_id) historicalSignatures[entry.photo_id] = entry;
+    });
     var job = snapshot.intervention || {};
     var title = job.kind === "commissioning" ? "RELATÓRIO DE COMISSIONAMENTO" :
                 job.kind === "corrective" ? "RELATÓRIO DE MANUTENÇÃO CORRETIVA" : "RELATÓRIO DE MANUTENÇÃO";
@@ -118,13 +125,23 @@ function renderReport(report, styles, host) {
             if (signature) text("Assinatura de " + str(signature.signed_by) + " · " + host.date(signature.signed_at || ""), 9);
             (report.photos || []).filter(function(photo) { return photo.checkpoint === id; }).forEach(function(photo) {
                 if (str(photo.mime).indexOf("video/") === 0) { text("Evidência " + id + " · Vídeo (ficheiro incluído na exportação ZIP)"); return; }
-                var size = host.imageSize(photo.path);
-                if (size.length !== 2 || !size[0] || !size[1]) { text("Evidência " + id + " · imagem ilegível; não foi possível incluí-la no PDF"); return; }
                 var isSignature = signature && signature.photo_id === photo.id;
-                var scale = Math.min((isSignature ? 240 : 380) / size[0], (isSignature ? 110 : 280) / size[1]);
+                var historical = historicalSignatures[photo.id];
+                var caption = "Evidência " + id;
+                if (isSignature) {
+                    caption = "Assinatura de " + str(signature.signed_by) + " · " + host.date(signature.signed_at || "");
+                } else if (historical) {
+                    caption = "Assinatura histórica";
+                    if (historical.signed_by) caption += " de " + str(historical.signed_by);
+                    if (historical.signed_at) caption += " · " + host.date(historical.signed_at);
+                }
+                var size = host.imageSize(photo.path);
+                if (size.length !== 2 || !size[0] || !size[1]) { text(caption + " · imagem ilegível; não foi possível incluí-la no PDF"); return; }
+                var signedImage = isSignature || historical;
+                var scale = Math.min((signedImage ? 240 : 380) / size[0], (signedImage ? 110 : 280) / size[1]);
                 var w = size[0] * scale, h = size[1] * scale;
                 room(h + 40); image(photo.path, left, y, w, h); y += h + 5;
-                text(isSignature ? "Assinatura de " + str(signature.signed_by) + " · " + host.date(signature.signed_at || "") : "Evidência " + id, 8, false, muted);
+                text(caption, 8, false, muted);
             });
             y += 8;
         });

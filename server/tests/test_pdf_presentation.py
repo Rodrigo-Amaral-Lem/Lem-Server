@@ -39,3 +39,19 @@ def test_damaged_evidence_retains_checkpoint_warning_without_filename():
     text = " ".join(p.extract_text() for p in PdfReader(BytesIO(data)).pages)
     assert "Evidência EST.01" in text and "imagem ilegível" in text
     assert "private-upload.png" not in text
+
+
+def test_corrected_report_labels_original_signature_by_photo_id(tmp_path):
+    report = _report()
+    report["template"] = {"sections": [{"id": "ANT", "title": "Registos anteriores", "items": [
+        {"id": "ANT.001", "label": "FIN.02 — Resposta anterior", "kind": "notes"}]}]}
+    report["payload"] = {"answers": {}, "legacy_signatures": {"FIN.02": {
+        "photo_id": "original-signature", "signed_by": "João Ângelo / Field team",
+        "signed_at": "2026-11-15T10:00:00Z"}}}
+    photos = [SimpleNamespace(id=identifier, checkpoint="ANT.001", mime="image/png", data=_png())
+              for identifier in ("other-photo", "original-signature")]
+    pdf = build_pdf(report, photos)
+    (tmp_path / "historical-signature.pdf").write_bytes(pdf)
+    text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf)).pages)
+    assert text.count("Evidência ANT.001") == 1
+    assert "Assinatura histórica de João Ângelo / Field team · 15-11-2026 10:00:00" in text

@@ -42,7 +42,7 @@ from .models import (
     Audit,
     now,
 )
-from . import account_identity, entra_cli
+from . import account_identity, entra_cli, work_orders
 from .models import AuthInstallation, EntraIdentity
 from .security import hash_password
 from .contract_trash import RETENTION, utc_now, purge_contract
@@ -106,8 +106,11 @@ def active_contract(db, cid, allow_trash=False, write=True, *, report_scope=Fals
     return c
 
 
-def locked_report(db, rid):
+def locked_report(db, rid, *, transferring):
     lock_report_users(db, rid)
+    if transferring:
+        # A planner can change the recipient's visit grant until this lock is held.
+        lock_catalogue(db)
     r = need(db, Report, rid)
     charger = need(db, Charger, r.charger_id)
     active_contract(db, charger.contract_id, allow_trash=True, report_scope=True)
@@ -410,17 +413,17 @@ def report_commands(db, args):
         )
         db.rollback()
     owner = account(db, args.owner, lock="read") if args.action == "owner" else None
-    r = locked_report(db, args.report)
+    r = locked_report(db, args.report, transferring=args.action == "owner")
     correction = db.get(ReportCorrection, r.id)
     if args.action == "owner":
         if correction and correction.state == "editing":
             raise ValueError("Cópia de correção em curso: cancele a cópia antes de transferir a propriedade")
         cid = need(db, Charger, r.charger_id).contract_id
-        if owner.role == "tech" and not db.get(Assignment, (owner.id, cid)):
+        if owner.role not in ACTIVE:
+            raise ValueError("Selecione um técnico ou administrador para receber o relatório.")
+        if db.scalar(work_orders.report_owner_choices(db, r, cid).where(User.id == owner.id)) is None:
             if db.get(Intervention, cid):
-                from .work_orders import assigned_items
-                if r.charger_id not in db.scalars(assigned_items(owner.id, writable=True)):
-                    raise ValueError("Partilhe a intervenção com este técnico antes de transferir o relatório.")
+                raise ValueError("Partilhe a intervenção com este técnico antes de transferir o relatório.")
             elif not args.assign_access:
                 raise ValueError("Técnico sem acesso ao contrato; acrescente --assign-access")
             else:
