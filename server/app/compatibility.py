@@ -11,18 +11,39 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 # Membership removals require the latest observed revision after a recovery.
 MINIMUM_CLIENT = "0.11.2"
 HEADER = "X-Lem-Client-Version"
 
 
+CORE = r"(?:0|[1-9][0-9]{0,5})"
+IDENTIFIERS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+CLIENT_VERSION = re.compile(rf"({CORE}\.{CORE}\.{CORE})(?:-({IDENTIFIERS}))?(?:\+{IDENTIFIERS})?")
+
+
 def version_tuple(value):
-    if not isinstance(value, str) or not re.fullmatch(
-        r"(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})", value
-    ):
+    """Order SemVer client headers, keeping deployment bounds readable by older apps."""
+    match = CLIENT_VERSION.fullmatch(value) if isinstance(value, str) else None
+    if not match:
         return None
-    return tuple(map(int, value.split(".")))
+    core, prerelease = match.groups()
+    identifiers = []
+    for field in prerelease.split(".") if prerelease else ():
+        if field.isdigit():
+            if len(field) > 1 and field.startswith("0"):
+                return None
+            identifiers.append((0, len(field), field))
+        else:
+            identifiers.append((1, 0, field))
+    return (*map(int, core.split(".")), prerelease is None, tuple(identifiers))
+
+
+def deployment_version_tuple(value):
+    """Keep deployment bounds numeric for clients reading an older policy format."""
+    if not re.fullmatch(rf"{CORE}\.{CORE}\.{CORE}", value):
+        return None
+    return version_tuple(value)
 
 
 class ClientPolicy:
@@ -32,7 +53,7 @@ class ClientPolicy:
         self.minimum = os.getenv("LEM_MIN_CLIENT_VERSION", MINIMUM_CLIENT)
         self.latest = os.getenv("LEM_LATEST_CLIENT_VERSION", VERSION)
         self.update_url = os.getenv("LEM_UPDATE_URL", "")
-        low, high = version_tuple(self.minimum), version_tuple(self.latest)
+        low, high = deployment_version_tuple(self.minimum), deployment_version_tuple(self.latest)
         if low is None or high is None or low > high:
             raise ValueError(
                 "Invalid Lem client policy: require minimum <= latest (major.minor.patch)"
@@ -55,7 +76,9 @@ class ClientPolicy:
             self.minimum
         ) <= current <= version_tuple(self.latest)
         update = compatible and current < version_tuple(self.latest)
-        if not compatible:
+        if current is not None and current > version_tuple(self.latest):
+            message = f"A versão instalada ({version}) é superior à que o servidor admite ({self.latest}). Contacte a administração."
+        elif not compatible:
             message = f"Esta versão da app ({version or 'não identificada'}) não é compatível com o servidor. Instale a versão {self.latest} para iniciar sessão."
         elif update:
             message = f"Está disponível a versão {self.latest}. Pode continuar a trabalhar; atualize a app quando possível."

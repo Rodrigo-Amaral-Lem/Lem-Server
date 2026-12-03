@@ -44,7 +44,7 @@ def prepare(old_env, metadata_file, output):
     release = runpy.run_path(
         str(Path(__file__).resolve().parents[1] / "server/app/compatibility.py")
     )
-    parse = release["version_tuple"]
+    parse = release["deployment_version_tuple"]
     configured = values.get("LEM_LATEST_CLIENT_VERSION", release["VERSION"])
     minimum = values.get("LEM_MIN_CLIENT_VERSION", release["MINIMUM_CLIENT"])
     if parse(configured) is None or parse(minimum) is None:

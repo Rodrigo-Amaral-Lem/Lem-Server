@@ -11,7 +11,7 @@ source-checkout guidance is in [Deployment](../docs/deployment.md) and
 | --- | --- | --- |
 | [deploy.ps1](deploy.ps1) | Windows PowerShell 5.1+/PowerShell 7 workstation; SSH destination, optional key/target/domain | Packages `server/shared/deploy`, transfers by SSH and updates the selected remote installation; `-PackageOnly FILE` avoids SSH |
 | [deploy.sh](deploy.sh) | Bash workstation with Python 3 and SSH/SCP; `--help` lists flags | Same update pipeline; `--package-only FILE` writes only a payload; `--reset-database` is explicitly destructive |
-| [compose.entra.yml](compose.entra.yml) | Entra VM with a private HTTP listener on port 4443 | Use one environment file and database per VM. See [deployment](../docs/deployment.md#entra-behind-bunkerweb). |
+| [compose.entra.yml](compose.entra.yml) | BunkerWeb forwards HTTP to VM port 80, mapped to Caddy port 4443 | Use one environment file and database per VM. See [deployment](../docs/deployment.md#entra-behind-bunkerweb). |
 | [create-graph-certificate.sh](create-graph-certificate.sh) | VM shell with OpenSSL 3 | Generates the public certificate and private Graph credential in a fresh directory. |
 | [manage-entra.sh](manage-entra.sh) | Entra environment file followed by CLI arguments | Simulate account resolution, approve bindings and manage portal access. |
 | [install-ubuntu.sh](install-ubuntu.sh) | Fresh Ubuntu 24.04/26.04 host; `--user USER` (default: current login), non-root account with sudo, DNS/domain and free 80/443 | Checks the selected login, installs/checks host dependencies, generates `.env`/credentials, changes firewall rules, creates volumes and starts services |

@@ -30,15 +30,15 @@ services:
       ENTRA_FEDERATION_METADATA_URL: ${ENTRA_FEDERATION_METADATA_URL:?}
       LEM_GRAPH_CREDENTIAL: /run/secrets/graph
       LEM_MIN_CLIENT_VERSION: 0.12.1
-      LEM_LATEST_CLIENT_VERSION: 0.14.0
+      LEM_LATEST_CLIENT_VERSION: 0.15.0
     secrets: [graph]
     expose: ['8000']
   proxy:
     image: caddy:2
     restart: unless-stopped
     depends_on: [api]
-    # Allow only the BunkerWeb proxy to reach this private VM listener.
-    ports: ['${LEM_VM_IP:?}:4443:4443']
+    # Restrict VM port 80 to BunkerWeb. Caddy listens on HTTP port 4443 inside the container.
+    ports: ['${LEM_VM_IP:?}:80:4443']
     volumes:
       - ./Caddyfile.entra:/etc/caddy/Caddyfile:ro
 volumes:

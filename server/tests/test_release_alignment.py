@@ -18,9 +18,11 @@ def test_app_and_server_release_are_aligned(monkeypatch):
     version = re.search(r"project\(Lem VERSION ([0-9.]+)", cmake)[1]
     assert VERSION == version
     assert f"image: lem-api:{version}" in (root / "deploy/compose.yml").read_text()
-    assert f'setApplicationVersion("{version}")' in (app_root / "app/src/main.cpp").read_text()
-    assert f'QT_ANDROID_VERSION_NAME "{version}"' in cmake
-    assert 'QT_ANDROID_VERSION_CODE 202' in cmake
+    assert 'setApplicationVersion(LEM_VERSION_NAME)' in (app_root / "app/src/main.cpp").read_text()
+    assert 'set(LEM_VERSION_NAME "${PROJECT_VERSION}")' in cmake
+    assert 'QT_ANDROID_VERSION_NAME "${LEM_VERSION_NAME}"' in cmake
+    assert 'set(LEM_VERSION_CODE 204 CACHE' in cmake
+    assert 'QT_ANDROID_VERSION_CODE ${LEM_VERSION_CODE}' in cmake
     for name in [".env.example", "install-ubuntu.sh"]:
         assert f"LEM_LATEST_CLIENT_VERSION={version}" in (root / "deploy" / name).read_text()
         assert f"LEM_MIN_CLIENT_VERSION={MINIMUM_CLIENT}" in (root / "deploy" / name).read_text()
@@ -48,3 +50,4 @@ def test_entra_release_admits_the_first_compatible_pilot(monkeypatch):
     assert previous["compatible"] and previous["update_available"]
     current = policy.evaluate(VERSION)
     assert current["compatible"] and not current["update_available"]
+    assert policy.evaluate(f"{VERSION}-rc.1")["compatible"]
