@@ -1,6 +1,6 @@
 {
   "id": "pcve-maintenance",
-  "version": 8,
+  "version": 10,
   "title": "Manutenção preventiva de PCVE",
   "sections": [
     {
@@ -414,8 +414,11 @@
           "measurement_unit": "ms",
           "measurement_digits": 6,
           "measurement_decimals": 0,
-          "help": "1s = 1000ms",
-          "measurement_key": "ms"
+          "help": "Escolha I para instantâneo, S para seletivo ou introduza o atraso em ms. Vazio ou zero indica instantâneo.",
+          "measurement_key": "ms",
+          "instantaneous_default": true,
+          "trip_modes": true,
+          "optional": true
         },
         {
           "id": "MAN.13",
@@ -447,7 +450,7 @@
           "measurement_unit": "ms",
           "measurement_digits": 6,
           "measurement_decimals": 0,
-          "help": "1s = 1000ms",
+          "help": "Instantâneo: 0 a 300 ms. Seletivo: 130 a 500 ms. Com atraso personalizado, pode alterar a avaliação sugerida.",
           "measurement_key": "ms",
           "nok_notes_default": "Proteção diferencial não dispara",
           "assessment_required": true

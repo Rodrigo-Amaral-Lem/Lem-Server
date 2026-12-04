@@ -31,6 +31,39 @@ def test_pdf_power_units_and_clean_evidence_labels(value, limit):
     assert "Evidência EST.01" in text and "private-upload.png" not in text
 
 
+@pytest.mark.parametrize("long_address", [False, True])
+def test_cover_precedes_first_question_and_keeps_all_identification(long_address):
+    report = _report()
+    address = "Rua da Estação / Field Road " * (160 if long_address else 1) + "Âncora"
+    report["snapshot"]["charger"]["address"] = address
+    reader = PdfReader(BytesIO(build_pdf(report, [])))
+    pages = [" ".join(page.extract_text().split()) for page in reader.pages]
+    question = report["template"]["sections"][0]["items"][0]["id"]
+    assert "RELATÓRIO DE MANUTENÇÃO" in pages[0] and "ID do carregador TEST" in pages[0]
+    assert question not in pages[0] and question in pages[1]
+    assert "Página 1" in pages[0] and "Página 2" in pages[1]
+    assert "Âncora" in (pages[-1] if long_address else pages[0])
+
+
+@pytest.mark.parametrize("value", [None, "", "0 ms", "000", "50 ms", "NA", "Seletivo"])
+def test_configured_trip_time_spelling_is_scoped_to_the_current_form(value):
+    from app.checklist import TEMPLATE, FROZEN_TEMPLATES
+    for template in (FROZEN_TEMPLATES[8], FROZEN_TEMPLATES[9], TEMPLATE):
+        item = next(i for s in template["sections"] for i in s["items"] if i["id"] == "MAN.12")
+        report = _report()
+        report["template"] = {"version": template["version"], "sections": [{"title":"MAN", "items":[item]}]}
+        report["payload"]["answers"] = {} if value is None else {"MAN.12": {"value": value}}
+        pdf = PdfReader(BytesIO(build_pdf(report, [])))
+        output = " ".join(pdf.pages[1].extract_text().split())
+        assert ("Resposta: Instantâneo" in output) == (template["version"] >= 9 and value in (None, "", "0 ms", "000"))
+        if value == "Seletivo" and template["version"] >= 10:
+            assert "Resposta: Seletivo" in output
+        if value == "50 ms":
+            assert "Resposta: 50 ms" in output
+        if value == "NA":
+            assert "Resposta: Não Aplicável" in output
+
+
 def test_damaged_evidence_retains_checkpoint_warning_without_filename():
     data = build_pdf(
         _report(),

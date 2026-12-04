@@ -1,5 +1,10 @@
 [
   {
+    "input": "MastHood; mast hood",
+    "names": ["MastHood", "MastHood"],
+    "labels": ["Teste de carga do conector MastHood #1", "Teste de carga do conector MastHood #2"]
+  },
+  {
     "input": "CCS2, CCS2",
     "names": [
       "CCS2",

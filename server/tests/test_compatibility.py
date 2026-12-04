@@ -14,14 +14,14 @@ from app.models import SessionToken
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("ADMIN_PASSWORD", "CompatibilityPassword123!")
-    monkeypatch.setenv("LEM_MIN_CLIENT_VERSION", "0.12.28")
-    monkeypatch.setenv("LEM_LATEST_CLIENT_VERSION", "0.12.30")
+    monkeypatch.setenv("LEM_MIN_CLIENT_VERSION", "0.16.28")
+    monkeypatch.setenv("LEM_LATEST_CLIENT_VERSION", "0.16.30")
     app = create_app("sqlite:///" + str(tmp_path / "test.db"))
     return app, TestClient(app)
 
 
 @pytest.mark.parametrize(
-    "version", [None, "", "0.12.27", "0.12.31", "v0.12.28", "0.1", "0.01.28", "x" * 500, "0.12.28-beta"]
+    "version", [None, "", "0.16.27", "0.16.31", "v0.16.28", "0.1", "0.016.28", "x" * 500, "0.16.28-beta"]
 )
 def test_incompatible_or_unidentified_never_gets_session(api, version):
     app, client = api
@@ -40,7 +40,7 @@ def test_incompatible_or_unidentified_never_gets_session(api, version):
     assert client.get("/api/health").status_code == 200
 
 
-@pytest.mark.parametrize("version,update", [("0.12.28", True), ("0.12.29", True), ("0.12.30-rc.10", True), ("0.12.30", False)])
+@pytest.mark.parametrize("version,update", [("0.16.28", True), ("0.16.29", True), ("0.16.30-rc.10", True), ("0.16.30", False)])
 def test_compatible_login_and_existing_session_gate(api, version, update):
     app, client = api
     client.headers["X-Lem-Client-Version"] = version
@@ -54,7 +54,7 @@ def test_compatible_login_and_existing_session_gate(api, version, update):
     assert response.status_code == 200
     client.headers["Authorization"] = "Bearer " + response.json()["token"]
     assert client.get("/api/contracts").status_code == 200
-    client.headers["X-Lem-Client-Version"] = "0.12.27"
+    client.headers["X-Lem-Client-Version"] = "0.16.27"
     assert client.get("/api/contracts").status_code == 426
 
 
@@ -69,12 +69,12 @@ def test_invalid_policy_fails_startup(monkeypatch, minimum, latest):
 
 
 def test_numeric_version_order_and_download_url(monkeypatch):
-    monkeypatch.setenv("LEM_MIN_CLIENT_VERSION", "0.12.9")
-    monkeypatch.setenv("LEM_LATEST_CLIENT_VERSION", "0.12.30")
+    monkeypatch.setenv("LEM_MIN_CLIENT_VERSION", "0.16.9")
+    monkeypatch.setenv("LEM_LATEST_CLIENT_VERSION", "0.16.30")
     monkeypatch.setenv("LEM_UPDATE_URL", "https://lem.example.org/download")
     p = ClientPolicy()
-    assert p.evaluate("0.12.10")["compatible"]
-    assert p.evaluate("0.12.10")["update_url"] == "https://lem.example.org/download"
+    assert p.evaluate("0.16.10")["compatible"]
+    assert p.evaluate("0.16.10")["update_url"] == "https://lem.example.org/download"
     monkeypatch.setenv("LEM_UPDATE_URL", "http://example.org/download")
     with pytest.raises(ValueError):
         ClientPolicy()
@@ -85,15 +85,15 @@ def test_shipped_policy_accepts_current_app(monkeypatch):
     monkeypatch.delenv("LEM_LATEST_CLIENT_VERSION", raising=False)
     monkeypatch.delenv("LEM_UPDATE_URL", raising=False)
     policy = ClientPolicy()
-    assert (policy.minimum, policy.latest) == ("0.11.2", "0.15.0")
-    assert policy.evaluate("0.11.2")["compatible"]
-    assert policy.evaluate("0.11.2")["update_available"]
-    assert not policy.evaluate("0.15.0")["update_available"]
+    assert (policy.minimum, policy.latest) == ("0.15.3", "0.16.0")
+    assert policy.evaluate("0.15.3")["compatible"]
+    assert policy.evaluate("0.15.3")["update_available"]
+    assert not policy.evaluate("0.16.0")["update_available"]
     for version in ("0.11.1", "0.11.0", "0.2.5", "0.2.6", "0.4.0", "0.5.2", "0.5.3", "0.5.4", "0.5.5", "0.6.0"):
         assert not policy.evaluate(version)["compatible"]
 
 
-@pytest.mark.parametrize("version,update", [("0.11.2", True), ("0.13.0", True), ("0.14.0", True), ("0.15.0", False)])
+@pytest.mark.parametrize("version,update", [("0.15.3", True), ("0.16.0", False)])
 def test_shipped_policy_allows_compatible_login(tmp_path, monkeypatch, version, update):
     monkeypatch.setenv("ADMIN_PASSWORD", "CompatibilityPassword123!")
     monkeypatch.delenv("LEM_MIN_CLIENT_VERSION", raising=False)
@@ -111,11 +111,11 @@ def test_shipped_policy_allows_compatible_login(tmp_path, monkeypatch, version, 
         rejected = client.get("/api/work-orders", headers={**session, "X-Lem-Client-Version": "0.11.1"})
         assert rejected.status_code == 426
         detail = rejected.json()["detail"]
-        assert detail["latest_version"] == "0.15.0" and "0.15.0" in detail["message"]
+        assert detail["latest_version"] == "0.16.0" and "0.16.0" in detail["message"]
 
 
 @pytest.mark.parametrize(
-    "version", ["0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.5.2", "0.5.3", "0.5.4", "0.5.5", "0.6.0", "0.9.0", "0.11.0", "0.11.1"]
+    "version", ["0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.5.2", "0.5.3", "0.5.4", "0.5.5", "0.6.0", "0.9.0", "0.11.0", "0.11.1", "0.11.2", "0.12.1", "0.15.0", "0.15.1", "0.15.2"]
 )
 def test_shipped_policy_blocks_older_apps_at_login(tmp_path, monkeypatch, version):
     monkeypatch.setenv('ADMIN_PASSWORD', 'CompatibilityPassword123!')
@@ -134,6 +134,6 @@ def test_stale_environment_cannot_lower_the_mandatory_floor(monkeypatch, minimum
     monkeypatch.setenv("LEM_MIN_CLIENT_VERSION", minimum)
     monkeypatch.setenv("LEM_LATEST_CLIENT_VERSION", latest)
     policy = ClientPolicy()
-    assert (policy.minimum, policy.latest) == ("0.11.2", "0.15.0")
-    assert policy.evaluate("0.11.2")["compatible"]
+    assert (policy.minimum, policy.latest) == ("0.15.3", "0.16.0")
+    assert policy.evaluate("0.15.3")["compatible"]
     assert not policy.evaluate(latest)["compatible"]

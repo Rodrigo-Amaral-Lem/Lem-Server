@@ -114,6 +114,24 @@ def upgrade_template(template):
     return result
 
 
+def trip_mode_template(template):
+    """Update only the two trip-time rules, keeping frozen connector expansions."""
+    if template.get("version") not in (8, 9):
+        return template
+    from .checklist import TEMPLATE
+    definitions = {item["id"]: item for section in TEMPLATE["sections"] for item in section["items"]}
+    result = deepcopy(template)
+    for section in result["sections"]:
+        for item in section["items"]:
+            if item["id"] in ("MAN.12", "MAN.14"):
+                definition = definitions[item["id"]]
+                item["help"] = definition["help"]
+                if item["id"] == "MAN.12":
+                    item.update(instantaneous_default=True, optional=True, trip_modes=True)
+    result["version"] = 10
+    return result
+
+
 def trip_time_payload(payload):
     result = deepcopy(payload)
     for field in ("answers", "signatures"):
@@ -213,17 +231,19 @@ def persist_upgrade(db, report, current_template=None, *, correction=False):
                 )
             report.template, report.payload = schema, payload
         return
-    if report.status != "draft" or report.template.get("version") not in (6, 7) or report.template.get("frozen_upload"):
+    if report.status != "draft" or report.template.get("version") not in (6, 7, 8, 9) or report.template.get("frozen_upload"):
         return
     from sqlalchemy import update
     from .models import Photo
     from .checklist import corrected_draft_payload, corrected_draft_template
     original = report.template
     report.payload = corrected_draft_payload(report.payload, original, report.status)
+    report.template = corrected_draft_template(original, report.status)
+    if original["version"] >= 8:
+        return  # Trip-mode rules keep the original checkpoint and evidence IDs.
     # One CASE expression maps each row from its original checkpoint exactly once.
     from sqlalchemy import case
     keys = ["EST.10", *(f"MAN.{number}" for number in range(12, 23))]
     mapping = {key: upgrade_checkpoint(key, original["version"]) for key in keys}
     db.execute(update(Photo).where(Photo.report_id == report.id, Photo.checkpoint.in_(mapping))
                .values(checkpoint=case(mapping, value=Photo.checkpoint, else_=Photo.checkpoint)))
-    report.template = corrected_draft_template(original, report.status)

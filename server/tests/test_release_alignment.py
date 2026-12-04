@@ -21,7 +21,7 @@ def test_app_and_server_release_are_aligned(monkeypatch):
     assert 'setApplicationVersion(LEM_VERSION_NAME)' in (app_root / "app/src/main.cpp").read_text()
     assert 'set(LEM_VERSION_NAME "${PROJECT_VERSION}")' in cmake
     assert 'QT_ANDROID_VERSION_NAME "${LEM_VERSION_NAME}"' in cmake
-    assert 'set(LEM_VERSION_CODE 204 CACHE' in cmake
+    assert 'set(LEM_VERSION_CODE 208 CACHE' in cmake
     assert 'QT_ANDROID_VERSION_CODE ${LEM_VERSION_CODE}' in cmake
     for name in [".env.example", "install-ubuntu.sh"]:
         assert f"LEM_LATEST_CLIENT_VERSION={version}" in (root / "deploy" / name).read_text()
@@ -35,19 +35,17 @@ def test_app_and_server_release_are_aligned(monkeypatch):
     assert result["compatible"] and not result["update_available"]
 
 
-def test_entra_release_admits_the_first_compatible_pilot(monkeypatch):
+def test_entra_release_requires_the_trip_mode_rules(monkeypatch):
     for variable in ("LEM_MIN_CLIENT_VERSION", "LEM_LATEST_CLIENT_VERSION"):
         monkeypatch.delenv(variable, raising=False)
     policy = ClientPolicy("entra")
     compose = (Path(__file__).resolve().parents[2] / "deploy/compose.entra.yml").read_text(encoding="utf-8")
-    assert policy.minimum == "0.12.1"
+    assert policy.minimum == MINIMUM_CLIENT
     assert f"LEM_MIN_CLIENT_VERSION: {policy.minimum}\n" in compose
     assert f"LEM_LATEST_CLIENT_VERSION: {VERSION}\n" in compose
-    assert not policy.evaluate("0.12.0")["compatible"]
-    pilot = policy.evaluate("0.12.1")
-    assert pilot["compatible"] and pilot["update_available"]
-    previous = policy.evaluate("0.13.0")
-    assert previous["compatible"] and previous["update_available"]
+    for prior in ("0.12.1", "0.15.0", "0.15.1", "0.15.2"):
+        assert not policy.evaluate(prior)["compatible"]
+    supported = policy.evaluate("0.15.3")
+    assert supported["compatible"] and supported["update_available"]
     current = policy.evaluate(VERSION)
     assert current["compatible"] and not current["update_available"]
-    assert policy.evaluate(f"{VERSION}-rc.1")["compatible"]

@@ -25,14 +25,14 @@ def station(api, headers, contract):
     return ok(api.get(f"/api/contracts/{contract['id']}/chargers", headers=headers))[0]
 
 
-def create_report(api, headers, target, version=8, closed=False):
-    schema = TEMPLATE if version == 8 else FROZEN_TEMPLATES[version]
+def create_report(api, headers, target, version=TEMPLATE["version"], closed=False):
+    schema = TEMPLATE if version == TEMPLATE["version"] else FROZEN_TEMPLATES[version]
     answers = {item["id"]: {"value": "NA", "notes": "Veículo em carga / busy"}
                for section in schema["sections"] for item in section["items"]}
     payload = {"answers": answers, "started": "2026-11-10T09:00:00Z", "finished": "2026-11-10T11:00:00Z"}
     path = "/api/reports/" + str(uuid4())
     data = dict(checklist_version=version, charger_id=target, base_revision=0, payload=payload,
-                status="draft", frozen_history=closed and version < 8)
+                status="draft", frozen_history=closed and version < TEMPLATE["version"])
     ok(api.put(path, headers=headers, json=data))
     photo, image = add_photo(api, headers, path)
     if closed:
@@ -42,7 +42,7 @@ def create_report(api, headers, target, version=8, closed=False):
 
 
 @pytest.mark.parametrize("kind", ["preventive", "corrective", "commissioning"])
-def test_closed_v7_requires_both_times_and_exports_the_corrected_originals(setup, kind, tmp_path):
+def test_closed_v7_requires_measured_time_and_exports_the_corrected_originals(setup, kind, tmp_path):
     api, headers, contract, _ = setup
     headers = {**headers, "X-Lem-Client-Platform": "windows"}
     charger = station(api, headers, contract)
@@ -57,14 +57,15 @@ def test_closed_v7_requires_both_times_and_exports_the_corrected_originals(setup
         return api.post(commit, headers=headers, json=data)
     rejected = submit()
     assert rejected.status_code == 422
-    assert all(key + ": falta resposta" in rejected.text for key in ("MAN.12", "MAN.14"))
+    assert "MAN.14: falta resposta" in rejected.text and "MAN.12: falta resposta" not in rejected.text
     assert ok(api.get(path, headers=headers)) == original
     answers = data["payload"]["answers"]
     answers["MAN.12"] = {"value": "999999"}
     answers["MAN.14"] = {"value": "125"}
-    assert "MAN.14: escolha" in submit().text
-    answers["MAN.14"].update(assessment="NOK", notes="")
+    assert "MAN.14: falta fotografia" in submit().text
+    answers["MAN.14"].update(assessment="NOK", notes="", trip_override="999999:125")
     assert "NOK precisa de observação" in submit().text
+    answers["MAN.14"].pop("trip_override")
     answers["MAN.14"].update(value="NA", notes="Proteção diferencial não dispara")
     assert "MAN.14: falta fotografia" in submit().text
     from pathlib import Path
@@ -77,9 +78,18 @@ def test_closed_v7_requires_both_times_and_exports_the_corrected_originals(setup
     new_photo = "/api/reports/" + working["id"] + "/photos/" + str(uuid4())
     ok(api.put(new_photo, headers=headers, data={"checkpoint":"MAN.14", "base_revision":working["revision"]},
                files={"file": ("Âncora.png", image, "image/png")}))
+    if kind != "preventive":
+        if kind == "corrective":
+            del answers["MAN.12"]
+        else:
+            answers["MAN.12"]["value"] = "0 ms"
+        answers["MAN.14"].update(value="301 ms", assessment="OK", notes="Proteção diferencial não dispara")
     saved = ok(submit())
     assert saved == ok(submit())
-    assert saved["payload"]["answers"]["MAN.12"]["value"] == "999999 ms"
+    if kind == "preventive":
+        assert saved["payload"]["answers"]["MAN.12"]["value"] == "999999 ms"
+    else:
+        assert saved["payload"]["answers"]["MAN.14"]["assessment"] == "NOK"
     result = api.get("/api/reports/" + working["id"] + "/bundle", headers=headers)
     result.raise_for_status()
     (tmp_path / "correcao.zip").write_bytes(result.content)
@@ -94,8 +104,35 @@ def test_closed_v7_requires_both_times_and_exports_the_corrected_originals(setup
     standalone.raise_for_status()
     assert text == " ".join(" ".join(page.extract_text() for page in PdfReader(BytesIO(standalone.content)).pages).split())
     for label in ("MAN.12", "MAN.14", "tempo de disparo configurado", "tempo de disparo com testador",
-                  "999999 ms", "125 ms", "Proteção diferencial não dispara"):
+                  "999999 ms" if kind == "preventive" else "Instantâneo",
+                  "125 ms" if kind == "preventive" else "301 ms", "Proteção diferencial não dispara"):
         assert label in text
+
+
+@pytest.mark.parametrize("old_version", [8, 9])
+def test_frozen_closure_and_current_correction_keep_separate_time_assessments(setup, old_version):
+    api, headers, contract, app = setup
+    headers = {**headers, "X-Lem-Client-Platform": "windows"}
+    charger = station(api, headers, contract)
+    path, _, original_image = create_report(api, headers, charger["id"], old_version, closed=True)
+    original = ok(api.get(path, headers=headers))
+    assert original["status"] == "closed" and original["template"]["version"] == old_version
+    working = start((api, headers, contract, app, original))
+    assert working["template"]["version"] == TEMPLATE["version"]
+    update = body(working)
+    readings = update["payload"]["answers"]
+    readings["MAN.12"] = {"value": "", "notes": "Sem atraso / no delay"}
+    readings["MAN.14"] = {"value": "300 ms", "assessment": "NOK", "notes": "Medição em Âncora"}
+    correction = "/api/reports/" + working["id"]
+    assert api.post(correction + "/correction/commit", headers=headers, json=update).status_code == 422
+    assert ok(api.get(path, headers=headers)) == original
+    ok(api.put(correction + "/photos/" + str(uuid4()), headers=headers,
+               data={"checkpoint": "MAN.14", "base_revision": working["revision"]},
+               files={"file": ("Medição.png", original_image, "image/png")}))
+    saved = ok(api.post(correction + "/correction/commit", headers=headers, json=update))
+    assert saved["payload"]["answers"]["MAN.14"]["assessment"] == "OK"
+    assert saved["payload"]["answers"]["MAN.12"]["notes"] == "Sem atraso / no delay"
+    assert saved["payload"]["answers"]["MAN.14"]["notes"] == "Medição em Âncora"
 
 
 @pytest.mark.parametrize("raw,expected", [("0", "0 ms"), ("999999", "999999 ms"), ("NA", "Não Aplicável"),
@@ -106,6 +143,55 @@ def test_milliseconds(raw, expected):
             format_value("ms", raw)
     else:
         assert format_value("ms", raw) == expected
+
+
+@pytest.mark.parametrize("setting", [None, "", "0", "000 ms"])
+@pytest.mark.parametrize("measured,expected", [("0", "OK"), ("299", "OK"), ("300 ms", "OK"), ("301", "NOK")])
+def test_instantaneous_boundary(setting, measured, expected):
+    from app.maintenance_rules import apply_assessments
+    answers = {"MAN.14": {"value": measured, "notes": "Medição / Field", "assessment": "OK"}}
+    if setting is not None:
+        answers["MAN.12"] = {"value": setting}
+    checked = apply_assessments(answers, version=9)
+    assert checked["MAN.14"]["assessment"] == checked["MAN.14"]["auto_assessment"] == expected
+    assert checked["MAN.14"]["notes"] == "Medição / Field"
+    assert apply_assessments(answers, version=8) == answers
+    for delayed in ("50 ms", "NA", "inválido"):
+        answers["MAN.12"] = {"value": delayed}
+        assert apply_assessments(answers, version=9) == answers
+
+
+@pytest.mark.parametrize("setting,measured,expected", [
+    ("Seletivo", "129", "NOK"), ("Seletivo", "130", "OK"), ("Seletivo", "500", "OK"),
+    ("Seletivo", "501", "NOK"), ("", "300", "OK"), ("0 ms", "301", "NOK"),
+    ("400", "399", "OK"), ("400", "400", "OK"), ("400", "401", "NOK"),
+])
+def test_trip_mode_rules_and_operator_override(setting, measured, expected):
+    from app.maintenance_rules import apply_assessments
+    answers = {"MAN.12": {"value": setting}, "MAN.14": {"value": measured, "notes": "Âncora / Field"}}
+    checked = apply_assessments(answers, version=10)
+    assert checked["MAN.14"]["assessment"] == expected
+    other = "NOK" if expected == "OK" else "OK"
+    checked["MAN.14"].update(assessment=other, trip_override=f"400:{measured}")
+    checked = apply_assessments(checked, version=10)
+    assert checked["MAN.14"]["assessment"] == (other if setting == "400" else expected)
+    assert apply_assessments(checked, version=10) == checked
+    checked["MAN.12"]["value"] = "500 ms"
+    checked["MAN.14"]["value"] = "501 ms"
+    checked = apply_assessments(checked, version=10)
+    assert checked["MAN.14"]["assessment"] == "NOK" and "trip_override" not in checked["MAN.14"]
+    assert checked["MAN.14"]["notes"] == "Âncora / Field"
+
+
+@pytest.mark.parametrize("value", ["", "NA", "inválido"])
+def test_instantaneous_passing_result_requires_a_numeric_measurement(value):
+    from app.maintenance_rules import apply_assessments
+    checked = apply_assessments({"MAN.14": {"value": value, "assessment": "OK", "notes": "Sem leitura / Field"}},
+                                version=9)
+    assert "assessment" not in checked["MAN.14"]
+    assert checked["MAN.14"]["notes"] == "Sem leitura / Field"
+    checked["MAN.14"]["assessment"] = "NOK"
+    assert apply_assessments(checked, version=9) == checked
 
 
 @pytest.mark.parametrize("kind", ["corrective", "commissioning"])
@@ -372,7 +458,7 @@ def test_closure_racing_with_request_deletion_keeps_one_consistent_result(reques
     path, photo, image = create_report(api, h, key)
     draft = ok(api.get(path, headers=h))
     add_signature(api, h, draft["id"], draft["payload"], revision=draft["revision"])
-    closure = dict(checklist_version=8, charger_id=key, base_revision=draft["revision"],
+    closure = dict(checklist_version=TEMPLATE["version"], charger_id=key, base_revision=draft["revision"],
                    payload=draft["payload"], status="closed")
     ready = Barrier(2)
     def close():

@@ -1,7 +1,7 @@
 # LEM Server
 
 The FastAPI service for contracts, charger catalogues, maintenance reports and evidence. The current
-API/source version is **0.15.0** and the shared checklist is **8**. Use the Entra Compose project for a VM behind BunkerWeb or the legacy Compose project for password authentication.
+API/source version is **0.16.0** and the shared checklist is **10**. Use the Entra Compose project for a VM behind BunkerWeb or the legacy Compose project for password authentication.
 
 | Guide | Use it for |
 | --- | --- |

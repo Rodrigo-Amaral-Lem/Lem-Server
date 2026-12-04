@@ -66,7 +66,7 @@ def test_legacy_current_units_are_converted_only_when_unambiguous(raw, expected)
 def test_template_migration_is_idempotent_and_closed_history_frozen():
     old = deepcopy(LEGACY_TEMPLATE)
     new = corrected_draft_template(old, "draft")
-    assert new["version"] == 8
+    assert new["version"] == 10
     items = {i["id"]: i for s in new["sections"] for i in s["items"]}
     assert "EST.10" not in items
     assert items["MAN.23"]["photo_required"] and items["MAN.23"]["kind"] == "status"
@@ -110,7 +110,7 @@ def test_existing_draft_upgrade_preserves_bytes_and_rejects_stale_writer(setup):
     c,h,contract,app,rid,pids,png = legacy_fixture(setup)
     path = '/api/reports/'+rid
     projected = c.get(path, headers=h).json()
-    assert projected["template"]["version"] == 8
+    assert projected["template"]["version"] == 10
     a = projected["payload"]["answers"]
     assert a["MAN.24"]["notes"] == "Notas antigas da manutenção"
     assert a["EST.18"]["notes"].endswith("Limpeza antiga")
@@ -125,7 +125,7 @@ def test_existing_draft_upgrade_preserves_bytes_and_rejects_stale_writer(setup):
     assert saved.status_code == 200,saved.text
     assert c.put(path,headers=h,json=data).status_code == 409
     with app.state.factory() as db:
-        assert db.get(Report,rid).template['version'] == 8
+        assert db.get(Report,rid).template['version'] == 10
         assert [db.get(Photo,pid).checkpoint for pid in pids] == ['MAN.24','EST.18']
         assert all(db.get(Photo,pid).data == png for pid in pids)
 
@@ -136,7 +136,7 @@ def test_closed_legacy_correction_upgrades_and_requires_after_photograph(setup):
     original=c.get('/api/reports/'+rid,headers=h).json()
     assert original['template']['version']==6
     draft=start((c,h,contract,app,original))
-    assert draft['template']['version']==8
+    assert draft['template']['version']==10
     assert draft['payload']['answers']['MAN.24']['notes']=='Notas antigas da manutenção'
     assert c.get('/api/reports/'+rid,headers=h).json()==original
     data=body(draft)
@@ -152,7 +152,7 @@ def test_closed_legacy_correction_upgrades_and_requires_after_photograph(setup):
     assert result.status_code==200,result.text
     result=c.post(path+'/correction/commit',headers=h,json=data)
     assert result.status_code==200,result.text
-    assert result.json()['template']['version']==8 and result.json()['status']=='closed'
+    assert result.json()['template']['version']==10 and result.json()['status']=='closed'
     assert c.get('/api/reports/'+rid,headers=h).status_code==410
     assert c.post(path+'/correction/commit',headers=h,json=data).status_code==200
 
@@ -161,7 +161,7 @@ def test_photo_upload_uses_the_current_form_already_returned_by_get(setup):
     c, h, _, app, rid, pids, png = legacy_fixture(setup)
     path = '/api/reports/' + rid
     projected = c.get(path, headers=h).json()
-    assert projected['template']['version'] == 8
+    assert projected['template']['version'] == 10
     pid = str(uuid.uuid4())
     # A section can upload media before its next answers PUT. The API must accept
     # the MAN.24 checkpoint it already exposed, migrating existing evidence too.
@@ -170,7 +170,7 @@ def test_photo_upload_uses_the_current_form_already_returned_by_get(setup):
                    files={'file': ('notes.png', png, 'image/png')})
     assert result.status_code == 200, result.text
     with app.state.factory() as db:
-        assert db.get(Report, rid).template['version'] == 8
+        assert db.get(Report, rid).template['version'] == 10
         assert db.get(Photo, pids[0]).checkpoint == 'MAN.24'
         assert db.get(Photo, pid).checkpoint == 'MAN.24'
         assert db.get(Photo, pids[0]).data == png
@@ -283,7 +283,7 @@ def test_ancient_closed_correction_preserves_content_and_enforces_current_form(s
         db.commit()
     original = c.get("/api/reports/" + rid, headers=h).json()
     draft = start((c, h, contract, app, original))
-    assert draft["template"]["version"] == 8
+    assert draft["template"]["version"] == 10
     previous = draft["template"]["sections"][-1]
     assert previous["id"] == "ANT"
     key = next(i["id"] for i in previous["items"]
@@ -312,7 +312,7 @@ def test_ancient_closed_correction_preserves_content_and_enforces_current_form(s
     assert c.get("/api/reports/" + rid, headers=h).json() == original
     saved = c.post(path + "/correction/commit", headers=h, json=data)
     assert saved.status_code == 200, saved.text
-    assert saved.json()["template"]["version"] == 8
+    assert saved.json()["template"]["version"] == 10
     assert saved.json()["payload"]["answers"][key]["notes"] == "S" * 8000
     assert c.get("/api/reports/" + rid, headers=h).status_code == 410
     # The cloned historical signature bytes survive successful replacement.
@@ -333,7 +333,7 @@ def test_already_open_ancient_correction_get_matches_transactional_write(setup):
         db.commit()
     path = "/api/reports/" + draft["id"]
     projected = c.get(path, headers=h).json()
-    assert projected["template"]["version"] == 8
+    assert projected["template"]["version"] == 10
     saved = c.put(path, headers=h, json={"charger_id": draft["charger_id"],
         "checklist_version": TEMPLATE["version"], "base_revision": draft["revision"],
         "status": "draft", "payload": projected["payload"]})

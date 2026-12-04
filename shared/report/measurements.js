@@ -10,6 +10,10 @@ function integerReading(id) { return milliamp(id) || id === "ms"; }
 function decimals(id) { return integerReading(id) ? "" : "(?:[.,][0-9]{1,2})?"; }
 function digits(id) { if (integerReading(id)) return 6; id = canonical(id); return id === "PC02.19" ? 5 : /^PC02\.(0[5-9]|10|11)$/.test(id) ? 3 : 0; }
 function unit(id) { if (id === "ms") return "ms"; return milliamp(id) ? "mA" : digits(id) === 5 ? "Ω" : digits(id) ? "V" : ""; }
+function instantaneous(value) {
+    var text = String(value || "").trim();
+    return !text || /^0{1,6}(?:\s*ms)?$/i.test(text);
+}
 function notApplicable(value) {
     const text = String(value || "").trim().replace(/\s+/g, " ").toUpperCase().replace(/Ã/g, "A").replace(/Á/g, "A");
     return text === "NA" || text === "N/A" || text === "NAO APLICAVEL";
@@ -45,5 +49,5 @@ function outside(id, value) {
     return ["PC02.05", "PC02.06", "PC02.07"].indexOf(id) >= 0 ? n < 360 || n > 440 : n < 207 || n > 253;
 }
 
-return {format:format, outside:outside};
+return {format:format, outside:outside, instantaneous:instantaneous};
 })();

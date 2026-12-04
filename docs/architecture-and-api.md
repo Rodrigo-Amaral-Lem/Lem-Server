@@ -234,9 +234,17 @@ Send the observed value as a query parameter on membership DELETE, including on 
 at the same revision preserves the deadline. Recovery or reattachment advances the revision and
 an older DELETE receives 409. Missing revisions are treated as zero for original memberships.
 
-### Checklist v8 migration and compatibility
+### Work-order routes and recorded visits
 
-App/API 0.15.0 use v8. Entra clients from 0.12.1 and legacy clients from 0.11.2 remain compatible and receive an update notice. The server checks client compatibility on login and authenticated requests. Draft reads project v6 through v7 to v8 and v7 directly to v8. The next write persists the projection and moves the evidence checkpoints atomically with the revision check. Creating a correction upgrades its working copy and preserves the closed original. The server recalculates MAN.13 (mA) and MAN.20 (Ω) using MAN.11. MAN.12 and MAN.14 store integer milliseconds or NA. MAN.14 also records the technician’s result. See the [report contract](../../Common/docs/report-contract.md).
+Administrators maintain reusable places through `GET /api/route-places` and `PUT /api/route-places/{pid}`. Each change creates a location revision. The order write can include a route, its forecast receipt and the current order revision. `POST /api/work-orders/{id}/route/preview` calculates times before saving. `GET /api/work-orders/{id}/route` returns the plan, estimates, recorded steps, changes since review and any conflict. A successful administrator review acknowledges the matching revision, signature and receipt through `PUT .../route/review`. Stale writes return 409.
+
+The forecast uses Europe/Lisbon wall times, 120 minutes per intervention by default and Google traffic estimates for each expected departure. Durations under 120 seconds count as zero. The last arrival must precede the order deadline. A changed order or place can flag future steps for review. Completed steps retain their original location revision.
+
+Assigned technicians record arrivals and departures through `PUT .../route/event`. Intervention completion and final arrival are separate events. Administrators use `PUT .../route/correction` to adjust, annul or reinstate a recorded event. Each correction stores its reason, original event, actor and time. Request IDs support safe retries. `DELETE .../route` removes the plan and preserves the order, ID sequence and recorded history.
+
+### Checklist v10 migration and compatibility
+
+App/API 0.16.0 use checklist v10 and enforce a minimum client of 0.15.3 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
 Sync can request `include_stored_payload=true` on a report GET. If the visible form has been
 projected, `stored_payload` provides the original answer snapshot for a lost evidence acknowledgement.
 Independent photo uploads also persist that migration before validating the projected checkpoint.

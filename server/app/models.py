@@ -340,6 +340,57 @@ class WorkOrder(Base):
                                                     cascade="all, delete-orphan")
 
 
+class WorkOrderHours(Base):
+    __tablename__ = "work_order_hours"
+    order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="CASCADE"), primary_key=True)
+    start: Mapped[str] = mapped_column(String(5))
+    due: Mapped[str] = mapped_column(String(5))
+
+
+class RoutePlaceRevision(Base):
+    __tablename__ = "route_place_revisions"
+    place_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+class WorkRoute(Base):
+    __tablename__ = "work_routes"
+    order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="CASCADE"), primary_key=True)
+    plan: Mapped[dict] = mapped_column(JSON)
+    reviewed: Mapped[str] = mapped_column(String(64), default="")
+    # Keep LEM's own snapshots and actual times separate from provider forecasts.
+    history: Mapped[dict] = mapped_column(JSON, default=dict)
+    closed: Mapped[str | None] = mapped_column(String(50))
+
+
+class RouteEventCorrection(Base):
+    """Append-only changes to a technician's confirmation, ordered by order revision."""
+    __tablename__ = "route_event_corrections"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("work_routes.order_id", ondelete="CASCADE"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+class RemovedRouteHistory(Base):
+    __tablename__ = "removed_work_route_history"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="CASCADE"), index=True)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    removed: Mapped[str] = mapped_column(String(50))
+
+
+class RoutePreview(Base):
+    """Short-lived proof of a server calculation, without storing Google estimates."""
+    __tablename__ = "route_previews"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(36), index=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    expires: Mapped[str] = mapped_column(String(50), index=True)
+
+
 class WorkItem(Base):
     __tablename__ = "work_order_items"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

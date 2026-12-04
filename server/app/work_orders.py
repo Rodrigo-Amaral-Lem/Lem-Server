@@ -10,6 +10,7 @@ from sqlalchemy import case, delete, func, literal, select
 from sqlalchemy.orm import aliased, selectinload
 
 from .import_profiles import normalize_contract_notes
+from . import route_planning as routing
 from .models import (Assignment, Audit, Charger, Contract, ContractTrash, CorrectiveContract, DataMigration, DeletedIntervention,
                      DeletedWorkOrder, ExpiredVisitDraft, Intervention, NoticeReceipt, Photo, Report, ReportCorrection, User, WorkAssignee,
                      WorkItem, WorkItemDraft, WorkNotice, WorkOrder, WorkOrderCancellation, RemovedCharger, attached_charger, now)
@@ -150,6 +151,7 @@ def accept_closure(db, charger, report_id, actor, timestamp):
         preserve_drafts(db, item)
         item.state, item.report_id = "closed", report_id
         item.resolved_by, item.resolved_at = actor.id, timestamp
+        routing.freeze_result(db, item)
         order.revision += 1
         finish_if_ready(db, order, timestamp)
 
@@ -167,6 +169,7 @@ def expire_intervention_items(db, target, actor_id, timestamp):
         item.state = "invalid"
         item.note = "Pedido de intervenção eliminado definitivamente."
         item.resolved_by, item.resolved_at = actor_id, timestamp
+        routing.freeze_result(db, item)
         order.revision += 1
         notice(db, order, order.followers, "invalid", f"{item.external_id}: {item.note}")
         finish_if_ready(db, order, timestamp)
@@ -198,6 +201,10 @@ class Plan(BaseModel):
     revision: int = Field(ge=0)
     start: date
     due: date
+    start_time: routing.Clock | None = None
+    due_time: routing.Clock | None = None
+    route: routing.Itinerary | None = None
+    preview: UUID | None = None
     technicians: list[UUID] = Field(min_length=1, max_length=200)
     targets: list[UUID] = Field(min_length=1, max_length=1000)
 
@@ -242,6 +249,9 @@ def register(app, db_dep, user_dep, admin, audit):
             raise HTTPException(404, "Ordem de trabalho indisponível.")
         return order
 
+    from . import route_api
+    route_api.register(app, db_dep, user_dep, admin, audit, order_for)
+
     @app.get("/api/work-orders")
     def listing(include_cancelled: bool = False, u=Depends(user_dep), db=Depends(db_dep)):
         query = (select(WorkOrder, WorkOrderCancellation)
@@ -255,6 +265,10 @@ def register(app, db_dep, user_dep, admin, audit):
         orders = [order for order, _ in rows]
         ids = [o.id for o in orders]
         cancellations = {c.order_id: c for _, c in rows if c is not None}
+        clocks = {r.order_id: (r.start, r.due) for r in db.scalars(
+            select(routing.WorkOrderHours).where(routing.WorkOrderHours.order_id.in_(ids)))}
+        routes = {r.order_id: r for r in db.scalars(select(routing.WorkRoute).where(routing.WorkRoute.order_id.in_(ids)))}
+        places = routing.latest_places(db) if routes else {}
         assignees = {}
         for oid, uid, name, role in db.execute(select(WorkAssignee.order_id, User.id, User.name, User.role)
                 .join(User, User.id == WorkAssignee.user_id).where(WorkAssignee.order_id.in_(ids))):
@@ -310,11 +324,17 @@ def register(app, db_dep, user_dep, admin, audit):
                         state=i.state, note=i.note, report_id=i.report_id, resolved_at=i.resolved_at,
                         resolved_by=i.resolved_by, drafts=reports.get(i.target, []) if i.state == "pending" else ([] if i.contract_id in trashed else recovered.get(i.id, []))))
             cancelled = cancellations.get(o.id)
+            route = routes.get(o.id)
+            clock = clocks.get(o.id, ("00:00", "23:59"))
+            needs_review = bool(route and not route.closed and not cancelled
+                                and routing.order_signature(o, clock, route, places) != route.reviewed)
             result.append(dict(cancelled_at=cancelled.cancelled_at if cancelled else None,
+                               start_time=clock[0], due_time=clock[1], has_route=bool(route), route_review=needs_review,
+                               route_closed=bool(route and route.closed),
                                cancelled_by=cancelled.actor_id if cancelled else None, id=o.id, code=o.code, start=o.start, due=o.due, completed=o.completed,
                                revision=o.revision, following=u.id in o.followers, technicians=assignees.get(o.id, []),
                                items=rows, started=has_started(o, today)))
-        return {"today": today, "orders": result}
+        return {"today": today, "orders": result, "supports_routes": True}
 
     @app.get("/api/work-order-candidates")
     def candidates(u=Depends(admin), db=Depends(db_dep)):
@@ -338,9 +358,32 @@ def register(app, db_dep, user_dep, admin, audit):
         if len(set(techs)) != len(techs) or len(set(targets)) != len(targets):
             raise HTTPException(422, "Existem técnicos ou IDs repetidos.")
         previous = set(db.scalars(select(WorkAssignee.user_id).where(WorkAssignee.order_id == str(oid))))
-        if order and order.start == start and order.due == due and set(techs) == previous and targets == [i.target for i in order.items]:
+        old_clock = routing.hours(db, str(oid))
+        clock = (body.start_time or old_clock[0], body.due_time or old_clock[1])
+        if (body.start, clock[0]) > (body.due, clock[1]):
+            raise HTTPException(422, "O prazo é anterior ao início da ordem.")
+        route = db.get(routing.WorkRoute, str(oid))
+        same_order = (order and order.start == start and order.due == due and clock == old_clock
+                      and set(techs) == previous and targets == [i.target for i in order.items])
+        if same_order and body.route is None:
             return {"id": order.id, "revision": order.revision}
-        if (order.revision if order else 0) != body.revision or (order and order.completed):
+        if (same_order and route and body.route and body.preview
+                and route.plan.get("saved_preview") == str(body.preview)
+                and all(route.plan.get(k) == v for k, v in body.route.model_dump(mode="json").items())):
+            return {"id": order.id, "revision": order.revision}
+        schedule_changed = bool(order and (order.start != start or order.due != due or old_clock != clock
+                                or targets != [i.target for i in order.items]))
+        route_data = None
+        if body.route is not None:
+            forecast_body = routing.ForecastRequest(revision=body.revision, start=body.start, due=body.due,
+                start_time=clock[0], due_time=clock[1], targets=body.targets, route=body.route)
+            plan, points, places, fingerprint = routing.prepare(db, str(oid), forecast_body, order, route)
+            routing.require_preview(db, body.preview, u.id, fingerprint)
+            route_data = {**plan, "points": points, "saved_preview": str(body.preview)}
+        planning_return = bool(order and route and not route.closed and route_data and order.start == start
+                               and clock[0] == old_clock[0] and set(techs) == previous
+                               and targets == [i.target for i in order.items])
+        if (order.revision if order else 0) != body.revision or (order and order.completed and not planning_return):
             raise HTTPException(409, "A ordem mudou. Atualize antes de guardar.")
         today = lisbon_now().date().isoformat()
         if due < start or (start < today and (not order or start != order.start)):
@@ -381,6 +424,17 @@ def register(app, db_dep, user_dep, admin, audit):
             rows.append(item)
         order.items = rows
         db.flush()
+        if clock != old_clock:
+            db.merge(routing.WorkOrderHours(order_id=order.id, start=clock[0], due=clock[1]))
+        if route_data is not None:
+            if not route:
+                route = routing.WorkRoute(order_id=order.id, history={})
+                db.add(route)
+            basis = routing.review_basis(order, clock, route_data["steps"], places)
+            route.plan = {**route_data, "basis": basis}
+            route.reviewed = routing.order_signature(order, clock, route, places)
+        elif route and schedule_changed:
+            route.reviewed = ""
         removed = previous - set(techs)
         db.execute(delete(WorkAssignee).where(WorkAssignee.order_id == order.id, WorkAssignee.user_id.in_(removed)))
         db.execute(delete(WorkNotice).where(WorkNotice.order_id == order.id, WorkNotice.user_id.in_(removed),
@@ -465,6 +519,7 @@ def register(app, db_dep, user_dep, admin, audit):
             raise HTTPException(409, "O ID está indisponível. Atualize a ordem.")
         preserve_drafts(db, item)
         item.state, item.note, item.resolved_by, item.resolved_at = "invalid", note, u.id, now()
+        routing.freeze_result(db, item)
         order.revision += 1
         notice(db, order, order.followers, "invalid", f"{item.external_id}: tarefa marcada como inválida.")
         finish_if_ready(db, order, item.resolved_at)

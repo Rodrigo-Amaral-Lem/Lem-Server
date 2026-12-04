@@ -14,7 +14,7 @@ SHARED = Path(__file__).resolve().parents[2] / "shared"
 TEMPLATE = json.loads(Path(os.getenv("CHECKLIST_FILE", SHARED / "checklist-v1.json")).read_text(encoding="utf-8"))
 # Closed offline uploads retain the exact form that signed off their evidence.
 FROZEN_TEMPLATES = {version: json.loads((SHARED / f"checklist-v{version}.json").read_text(encoding="utf-8"))
-                    for version in (6, 7)}
+                    for version in (6, 7, 8, 9)}
 
 
 ALIASES = {
@@ -34,6 +34,7 @@ ALIASES = {
     "COMBO2": "CCS2",
     "CCS1": "CCS1",
     "CHADEMO": "CHAdeMO",
+    "MASTHOOD": "MastHood",
 }
 
 
@@ -110,6 +111,9 @@ def for_charger(template, details):
 
 def corrected_draft_template(template, status, *, upgrade=True):
     """Apply current v6 draft rules/order and optional notes, preserving closed history."""
+    if status == "draft" and template.get("version") in (8, 9) and upgrade:
+        from .maintenance_migration import trip_mode_template
+        return trip_mode_template(template)
     if status != "draft" or template.get("version") not in (6, 7):
         return template
     result = deepcopy(template)
@@ -190,12 +194,15 @@ def corrected_draft_template(template, status, *, upgrade=True):
             if section['id']==group and not any(i['id']==key for i in section['items']):
                 section['items'].append(dict(id=key,label=label,kind='notes',photo_required=False,optional=True))
     from .maintenance_migration import upgrade_template
-    return upgrade_template(result) if upgrade else result
+    if upgrade:
+        from .maintenance_migration import trip_mode_template
+        return trip_mode_template(upgrade_template(result))
+    return result
 
 
 def corrected_draft_payload(payload, template, status, *, upgrade=True):
     """Migrate editable legacy content; call with its ORIGINAL template/version."""
-    if status != "draft" or template.get("version") not in (6, 7, 8):
+    if status != "draft" or template.get("version") not in (6, 7, 8, 9, 10):
         return payload
     result = deepcopy(payload)
     answers = result.get("answers", {})
@@ -213,4 +220,12 @@ def corrected_draft_payload(payload, template, status, *, upgrade=True):
     if upgrade and template.get("version") in (6, 7):
         from .maintenance_migration import trip_time_payload
         result = trip_time_payload(result)
+    if upgrade and template.get("version") in (6, 7, 8, 9) and isinstance(result.get("answers"), dict):
+        from .maintenance_rules import apply_assessments, instantaneous_trip
+        previous = result["answers"].get("MAN.14")
+        # A v9 technician could already have dismissed the automatic instantaneous-trip note.
+        keep_note = (template["version"] == 9 and instantaneous_trip(result["answers"])
+                     and isinstance(previous, dict) and previous.get("auto_assessment") == "NOK")
+        result["answers"] = apply_assessments(result["answers"], offer_suggestions=not keep_note,
+                                              version=10, trip_time_only=True)
     return result

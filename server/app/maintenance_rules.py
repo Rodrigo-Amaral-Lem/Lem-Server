@@ -33,9 +33,43 @@ def reading(answers, key, scale=1, measurement_key=None):
         return None
 
 
+def instantaneous_trip(answers):
+    setting = answers.get("MAN.12") or {}
+    if not isinstance(setting, dict) or "previous_value" in setting:
+        return False
+    value = setting.get("value", "")
+    return isinstance(value, str) and (not value.strip() or reading(answers, "MAN.12", measurement_key="ms") == 0)
+
+
+def selective_trip(answers):
+    setting = answers.get("MAN.12")
+    return isinstance(setting, dict) and "previous_value" not in setting and setting.get("value") == "Seletivo"
+
+
+def custom_trip_basis(answers):
+    """Tie an operator override to the two numeric readings, independent of formatting."""
+    limit = reading(answers, "MAN.12", measurement_key="ms")
+    measured = reading(answers, "MAN.14", measurement_key="ms")
+    return f"{limit}:{measured}" if limit is not None and limit > 0 and measured is not None else ""
+
+
 def calculate(answers, version=7):
     configured_ma = reading(answers, "MAN.11")
     result = {}
+    if version >= 9 and instantaneous_trip(answers):
+        measured_ms = reading(answers, "MAN.14", measurement_key="ms")
+        if measured_ms is not None:
+            result["MAN.14"] = ("OK", "") if measured_ms <= 300 else ("NOK", "Tempo de disparo superior a 300 ms")
+    elif version >= 10:
+        measured_ms = reading(answers, "MAN.14", measurement_key="ms")
+        limit = reading(answers, "MAN.12", measurement_key="ms")
+        if measured_ms is not None:
+            if selective_trip(answers):
+                result["MAN.14"] = (("OK", "") if 130 <= measured_ms <= 500 else
+                                    ("NOK", "Tempo de disparo fora do intervalo de 130 a 500 ms"))
+            elif limit is not None and limit > 0:
+                result["MAN.14"] = (("OK", "") if measured_ms <= limit else
+                                    ("NOK", "Tempo de disparo superior ao valor configurado"))
     if configured_ma is None or configured_ma <= 0:
         return result
 
@@ -63,14 +97,28 @@ def calculate(answers, version=7):
     return result
 
 
-def apply_assessments(answers, offer_suggestions=False, version=7):
+def apply_assessments(answers, offer_suggestions=False, version=7, *, trip_time_only=False):
     result = deepcopy(answers)
     calculated = calculate(answers, version)
     keys = ("MAN.13", "MAN.20") if version >= 8 else ("MAN.12", "MAN.18")
+    if version >= 9:
+        keys = ("MAN.14",) if trip_time_only else (*keys, "MAN.14")
     for key in keys:
         if not isinstance(result.get(key), dict):
             continue
         answer = result[key]
+        if version >= 10 and key == "MAN.14":
+            basis = custom_trip_basis(answers)
+            # Editable v8/v9 reports may already contain an operator's explicit verdict.
+            if trip_time_only and basis and "auto_assessment" not in answer and answer.get("assessment") in ("OK", "NOK"):
+                answer["trip_override"] = basis
+            if basis and answer.get("trip_override") == basis and answer.get("assessment") in ("OK", "NOK"):
+                answer.pop("auto_assessment", None)
+                continue
+            if "trip_override" in answer:
+                answer.pop("trip_override")
+                answer.pop("assessment", None)
+                clear_suggestion(answer)
         if key in calculated:
             state, note = calculated[key]
             if answer.get("assessment") != state or (
@@ -85,5 +133,10 @@ def apply_assessments(answers, offer_suggestions=False, version=7):
             if answer.get("assessment") == answer["auto_assessment"]:
                 answer.pop("assessment", None)
             answer.pop("auto_assessment", None)
+            clear_suggestion(answer)
+        if (version >= 9 and key == "MAN.14" and key not in calculated
+                and answer.get("assessment") == "OK"
+                and (instantaneous_trip(answers) or (version >= 10 and selective_trip(answers)))):
+            answer.pop("assessment")
             clear_suggestion(answer)
     return result

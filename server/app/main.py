@@ -1252,6 +1252,10 @@ def create_app(url=None, bootstrap=True):
             # A closed report must contain complete, formatted measurements.
             for key, answer in answers.items():
                 measurement_key = canonical(key) if r.template.get("version", 0) < 7 and milliamp(key) else items[key].get("measurement_key", key)
+                if items[key].get("instantaneous_default") and not answer.get("value", "").strip():
+                    continue
+                if items[key].get("trip_modes") and answer.get("value") == "Seletivo":
+                    continue
                 if measurement_digits(measurement_key):
                     try:
                         answer["value"] = format_value(measurement_key, answer.get("value", ""), checkpoint=key)

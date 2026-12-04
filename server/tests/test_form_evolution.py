@@ -20,7 +20,7 @@ from test_maintenance_v7 import legacy_fixture
 def project(report):
     result = deepcopy(report)
     schema = result['template']
-    if result['status'] != 'draft' or schema.get('frozen_upload') or schema['version'] not in (6, 7):
+    if result['status'] != 'draft' or schema.get('frozen_upload') or schema['version'] not in (6, 7, 8, 9):
         return result
     for key in ('payload', '_inflight_payload'):
         if key in result:
@@ -56,7 +56,7 @@ def cases():
         result.append(report)
     # Future/ancient versions cannot be reinterpreted by assuming that an ID or
     # unit still has today's meaning. New migrations need an explicit contract.
-    for version in (3, 9, 99):
+    for version in (3, TEMPLATE["version"] + 1, 99):
         for status in ('draft', 'closed'):
             other = deepcopy(result[0])
             other['template']['version'] = version
@@ -82,6 +82,31 @@ def cases():
         old.update(payload=payload, _inflight_payload=deepcopy(payload),
                    photos=[{'id': 'unchanged' if n == 0 else key, 'checkpoint': key} for n, key in enumerate(keys)])
         result.append(old)
+    for configured in (None, {}, {"value": ""}, {"value": "0 ms"}, {"value": "200 ms"}, {"value": "NA"}):
+        old = deepcopy(result[0])
+        old["template"] = deepcopy(FROZEN_TEMPLATES[8])
+        payload = {"answers": {"MAN.14": {"value": "301 ms", "assessment": "OK", "notes": "Medição / Field"}}}
+        if configured is not None:
+            payload["answers"]["MAN.12"] = configured
+        old.update(payload=payload, _inflight_payload=deepcopy(payload))
+        result.append(old)
+    for prior in ("OK", "NOK"):
+        old = deepcopy(result[-1])
+        old["template"] = deepcopy(FROZEN_TEMPLATES[9])
+        payload = {"answers": {"MAN.12": {"value": "200 ms"},
+                               "MAN.14": {"value": "301 ms", "assessment": prior, "notes": "Medição / Field"}}}
+        old.update(payload=payload, _inflight_payload=deepcopy(payload))
+        result.append(old)
+    dismissed = deepcopy(result[-1])
+    payload = {"answers": {"MAN.14": {"value": "301 ms", "assessment": "NOK", "auto_assessment": "NOK", "notes": ""}}}
+    dismissed.update(payload=payload, _inflight_payload=deepcopy(payload))
+    assert corrected_draft_payload(payload, dismissed["template"], "draft") == payload
+    result.append(dismissed)
+    unavailable = deepcopy(result[-1])
+    unavailable["payload"]["answers"]["MAN.12"] = {"value": "0 ms"}
+    unavailable["payload"]["answers"]["MAN.14"] = {"value": "NA", "assessment": "OK", "notes": "Sem leitura / Field"}
+    unavailable["_inflight_payload"] = deepcopy(unavailable["payload"])
+    result.append(unavailable)
     return result
 
 
@@ -218,7 +243,7 @@ def test_rejected_frozen_upload_can_reopen_as_current_draft_atomically(setup):
     assert c.get(path, headers=h).json() == frozen
     saved = c.put(path, headers=h, json=data)
     assert saved.status_code == 200, saved.text
-    assert saved.json()['template']['version'] == 8
+    assert saved.json()['template']['version'] == 10
     assert 'frozen_upload' not in saved.json()['template']
     assert c.get(path, headers=h).json()['payload'] == upgraded['payload']
     assert {p['checkpoint'] for p in saved.json()['photos']} == {'MAN.24', 'EST.18'}

@@ -155,6 +155,12 @@ Open **Relatórios associados** on the PCVE to browse reports in contracts avail
 Closing a report can confirm manufacturer, model and serial via EST.02–EST.04. Concurrent
 inconsistent corrections return a conflict. Historical snapshots are preserved. Supply the permanent PCVE ID when adding a station with the console.
 
+### Connectors and work-order locations
+
+Excel import recognizes **MastHood** and preserves counts in the per-connector load tests. In the desktop station editor, **Adicionar MastHood** appends this type.
+
+Administrators can create an office or rest location when planning a route. Record its name, address and coordinates and add a description. Editing the address or coordinates flags pending routes that use it for review. Opening each affected route refreshes its remaining schedule. Performed visits keep the recorded location. Correct a mistaken arrival or departure from its route and supply the reason for the audit history.
+
 ## Ownership, trash and deletion
 
 Ownership transfer records history and checks revision/access. Removing a contract assignment does

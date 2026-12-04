@@ -57,10 +57,18 @@ function renderReport(report, styles, host) {
         }
         host.rect(left, y, width, 2, style.accent); y += 12;
     }
+    var additionalDetails = [];
+    var onCover = true;
     function row(label, value) {
         if (!str(value).trim()) return;
         var labels = host.wrap(label, 116, 9, true), lines = host.wrap(str(value), width - 145, 9, false);
         var n = Math.max(labels.length, lines.length);
+        // Keep the first question on page two even for long, imported station details.
+        // Move whole fields to the appendix so their labels and values stay together.
+        if (onCover && y + n * 22 > bottom - 20) {
+            additionalDetails.push([label, value]);
+            return;
+        }
         for (var i = 0; i < n; i++) {
             room(22); host.rect(left, y, 135, 22, style.pale);
             host.text(labels[i] || "", left + 7, y + 4, 9, true, ink);
@@ -94,7 +102,11 @@ function renderReport(report, styles, host) {
     row("Início", host.date(payload.started || report.started || ""));
     row("Fim", host.date(payload.finished || report.finished || ""));
     row("Report de origem", payload.source_report_id);
-    (report.template.sections || []).forEach(function(section) {
+    onCover = false;
+    if (additionalDetails.length) text("Dados de identificação adicionais no fim do relatório.", 9, false, muted);
+    var sections = (report.template.sections || []).filter(function(section) { return (section.items || []).length; });
+    if (sections.length) next();
+    sections.forEach(function(section) {
         heading(section.title);
         var origin = section.id === "MAN" ? payload.measurement_copy : section.id === "QVE" ? payload.qve_copy : null;
         if (origin) text((section.id === "MAN" ? "Medições copiadas de " : "QVE copiado de ") + str(origin.source_station_id) + " · " + host.date(origin.copied_at || ""));
@@ -117,6 +129,7 @@ function renderReport(report, styles, host) {
                 // Old frozen current readings may be unitless; never relabel them as mA.
                 var measurementId = Number(report.template.version) < 7 && /^(MAN\.11|MAN\.12)$/.test(id) ? "legacy-" + id : item.measurement_key || id;
                 var formatted = Measurements.format(measurementId, raw), nok = Measurements.outside(measurementId, raw);
+                if (item.instantaneous_default && Measurements.instantaneous(raw)) formatted = "Instantâneo";
                 text("Resposta: " + ((formatted === null ? raw : formatted) || "Por preencher") + (nok ? " · NOK — fora dos limites" : ""), 9, nok, nok ? "#a12626" : ink);
             }
             if (answer.assessment) text("Avaliação: " + answer.assessment);
@@ -146,5 +159,10 @@ function renderReport(report, styles, host) {
             y += 8;
         });
     });
+    if (additionalDetails.length) {
+        next();
+        heading("Dados de identificação adicionais");
+        additionalDetails.forEach(function(detail) { row(detail[0], detail[1]); });
+    }
     footer();
 }

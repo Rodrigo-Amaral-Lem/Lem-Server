@@ -132,7 +132,7 @@ def test_corrected_old_est18_media_survives_pdf_zip_and_another_correction(setup
     for _ in range(2):
         original = c.get('/api/reports/' + rid, headers=headers).json()
         working = start((c, headers, contract, app, original))
-        assert working['template']['version'] == 8
+        assert working['template']['version'] == 10
         photo_ids = {p['id'] for p in working['photos']}
         assert all(signature['photo_id'] in photo_ids
                    for signature in working['payload'].get('legacy_signatures', {}).values())

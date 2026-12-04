@@ -11,9 +11,9 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.15.0"
-# Membership removals require the latest observed revision after a recovery.
-MINIMUM_CLIENT = "0.11.2"
+VERSION = "0.16.0"
+# Form v10 introduces selective trip timing and editable custom-delay assessments.
+MINIMUM_CLIENT = "0.15.3"
 HEADER = "X-Lem-Client-Version"
 
 
@@ -49,7 +49,7 @@ def deployment_version_tuple(value):
 class ClientPolicy:
     def __init__(self, auth_mode="legacy"):
         self.auth_mode = auth_mode
-        floor = "0.12.1" if auth_mode == "entra" else MINIMUM_CLIENT
+        floor = MINIMUM_CLIENT
         self.minimum = os.getenv("LEM_MIN_CLIENT_VERSION", MINIMUM_CLIENT)
         self.latest = os.getenv("LEM_LATEST_CLIENT_VERSION", VERSION)
         self.update_url = os.getenv("LEM_UPDATE_URL", "")

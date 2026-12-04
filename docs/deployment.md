@@ -22,7 +22,7 @@ dev up -d --build --wait
 sudo bash deploy/manage-entra.sh /etc/lem/dev.env entra plan
 ```
 
-Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. The client ceiling is 0.15.0 in both modes. Upgrade the server ceiling before distributing the new client. Legacy installations continue using the HTTPS Compose file below.
+Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. In this candidate the minimum client is 0.15.3 and the latest is 0.16.0 for Entra and legacy. Coordinate the API and app update. Clients on 0.15.3 can continue working with an update notice. Clients below 0.15.3 receive the upgrade explanation on login and on authenticated requests. Legacy installations continue using the HTTPS Compose file below.
 
 ## Local development
 
@@ -77,7 +77,8 @@ runs the API as user `lem`.
 | `LEM_DOMAIN` | Proxy hostname; default `lem.rodrod.pt` |
 | `POSTGRES_PASSWORD` | Required database password; installer generates URL-safe hex |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | Initial account only; password must have at least 12 characters |
-| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Admitted version interval, legacy defaults `0.11.2` / `0.15.0` |
+| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.15.3`, latest `0.16.0` |
+| `LEM_GOOGLE_ROUTES_KEY` | Server-side key for the Google Routes API. Required for travel estimates between distinct coordinates. |
 | `LEM_UPDATE_URL` | Optional HTTPS update/download instructions URL |
 | `LEM_EXPORT_CONCURRENCY`, `LEM_IMAGE_CONCURRENCY` | API admission slots; defaults 2/1, capped at 4/2 |
 | `LEM_DOWNLOAD_CONCURRENCY` | Simultaneous original-evidence responses per worker; default 8, capped at 16 |
@@ -94,6 +95,10 @@ database connections are released before sending. Busy admission returns 503 wit
 The app uses four evidence requests at once and retries temporary failures. Raising server slots
 increases memory demand (each original can be up to 60 MiB); it is not a bandwidth setting.
 Deploy the updated server for byte-range resume; updated clients safely restart against older servers.
+
+### Work-order travel estimates
+
+Enable the Google Routes API for the server project. Restrict its key to that API, set an appropriate project quota and put the key in the installation's private Compose environment file. Recreate the API after changing the value. Confirm that a route between two distinct sites returns a duration. The server sends coordinates and expected departure time for driving estimates with traffic. A missing key, exhausted quota or failed lookup produces an error on the affected leg. Orders can still be managed without a route.
 
 ## First installation — on the server
 
