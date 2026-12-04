@@ -1,0 +1,10 @@
+# Dev evaluation only. Apply after compose.entra.yml, using the same project.
+services:
+  api:
+    environment:
+      LEM_TOMTOM_EVALUATION_KEY_FILE: /run/secrets/tomtom_evaluation
+    secrets:
+      - tomtom_evaluation
+secrets:
+  tomtom_evaluation:
+    file: /etc/lem/tomtom-dev/evaluation.key

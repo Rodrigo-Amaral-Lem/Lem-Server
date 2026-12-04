@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 
 from .models import (Charger, RoutePlaceRevision, RoutePreview, WorkOrderHours, WorkRoute, now)
+from . import tomtom_dev
 
 LISBON = ZoneInfo("Europe/Lisbon")
 Clock = Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
@@ -241,7 +242,7 @@ def points_for(db, plan, places, history, snapshots=None):
     return result
 
 
-def forecast(body, plan, points, history, instant):
+def forecast(body, plan, points, history, instant, *, tomtom=False):
     departure = body.route.departure or f"{body.start}T{body.start_time}"
     cursor = local_instant(*departure.split("T"))
     earliest = local_instant(body.start, body.start_time)
@@ -252,6 +253,7 @@ def forecast(body, plan, points, history, instant):
     previous = None
     totals = defaultdict(lambda: {"travel": 0, "work": 0, "visit": 0})
     crosses_midnight = False
+    used_tomtom = False
 
     def add_duration(category, start, end):
         nonlocal crosses_midnight
@@ -268,6 +270,7 @@ def forecast(body, plan, points, history, instant):
         point = points[sid]
         actual = history.get(sid, {})
         seconds = 0
+        traffic_delay = None
         delayed = False
         if actual.get("arrived") or actual.get("departed"):
             arrival = datetime.fromisoformat(actual.get("arrived") or actual["departed"])
@@ -284,7 +287,11 @@ def forecast(body, plan, points, history, instant):
                     when = max(cursor, instant + timedelta(seconds=5))
                     delayed = delayed or when > cursor
                     try:
-                        estimate = google_duration(origin, dest, when)
+                        if tomtom:
+                            estimate, traffic_delay = tomtom_dev.travel_time(origin, dest, when)
+                            used_tomtom = True
+                        else:
+                            estimate = google_duration(origin, dest, when)
                     except HTTPException as error:
                         raise HTTPException(error.status_code, f"{previous['name']} → {point['name']}: {error.detail}") from error
                     seconds = math.ceil(estimate) if estimate >= 120 else 0
@@ -304,7 +311,14 @@ def forecast(body, plan, points, history, instant):
         rows.append(dict(id=sid, kind=kind, point=point, arrived=arrival.astimezone(LISBON).isoformat(),
                          departed=cursor.astimezone(LISBON).isoformat(), seconds=seconds, delayed=delayed, actual=actual))
         previous = point
-    return {"rows": rows, "totals": totals, "crosses_midnight": crosses_midnight, "conflict": cursor >= deadline}
+        if traffic_delay is not None:
+            rows[-1]["traffic_delay_seconds"] = traffic_delay
+    result = {"rows": rows, "totals": totals, "crosses_midnight": crosses_midnight, "conflict": cursor >= deadline}
+    if tomtom:
+        result["traffic_provider"] = "tomtom" if used_tomtom else ""
+        if used_tomtom:
+            result["attribution"] = tomtom_dev.attribution()
+    return result
 
 
 def prepare(db, oid, body, order, route):

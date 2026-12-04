@@ -4,12 +4,13 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from . import route_planning as rp
 from . import route_corrections
+from . import tomtom_dev
 from .models import RoutePlaceRevision, WorkAssignee, WorkOrder, WorkOrderCancellation, WorkRoute, now
 from .stations import lock_catalogue
 
@@ -55,7 +56,8 @@ def register(app, db_dep, user_dep, admin, audit, order_for):
         return dict(data, id=pid, revision=version + 1)
 
     @app.post("/api/work-orders/{oid}/route/preview")
-    def preview(oid: UUID, body: rp.ForecastRequest, u=Depends(admin), db=Depends(db_dep)):
+    def preview(oid: UUID, body: rp.ForecastRequest, u=Depends(admin), db=Depends(db_dep),
+                x_lem_route_attribution: str = Header("")):
         key = str(oid)
         order, route = db.get(WorkOrder, key), db.get(WorkRoute, key)
         if (route and route.closed) or db.get(WorkOrderCancellation, key):
@@ -65,13 +67,14 @@ def register(app, db_dep, user_dep, admin, audit, order_for):
         owner = u.id
         # Release the read transaction while the external provider calculates.
         db.rollback()
-        result = rp.forecast(body, plan, points, history, datetime.now(timezone.utc))
+        result = rp.forecast(body, plan, points, history, datetime.now(timezone.utc),
+                             tomtom=tomtom_dev.enabled(x_lem_route_attribution == "1"))
         if not result["conflict"]:
             result["preview"] = rp.issue_preview(db, owner, fingerprint)
         return result
 
     @app.get("/api/work-orders/{oid}/route")
-    def view(oid: UUID, u=Depends(user_dep), db=Depends(db_dep)):
+    def view(oid: UUID, u=Depends(user_dep), db=Depends(db_dep), x_lem_route_attribution: str = Header("")):
         order = order_for(db, oid, u)
         route = db.get(WorkRoute, order.id)
         if not route:
@@ -117,7 +120,8 @@ def register(app, db_dep, user_dep, admin, audit, order_for):
                                      "departed": event.get("departed_local")})
             return data
         try:
-            data.update(rp.forecast(body, plan, points, actual, datetime.now(timezone.utc)))
+            data.update(rp.forecast(body, plan, points, actual, datetime.now(timezone.utc),
+                                    tomtom=tomtom_dev.enabled(x_lem_route_attribution == "1")))
             if data["needs_review"] and admin_id and not data["conflict"]:
                 fingerprint = rp.digest(["review", str(oid), data["revision"], signature, points])
                 data["receipt"] = rp.issue_preview(db, admin_id, fingerprint)

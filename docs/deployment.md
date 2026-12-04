@@ -78,7 +78,7 @@ runs the API as user `lem`.
 | `POSTGRES_PASSWORD` | Required database password; installer generates URL-safe hex |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | Initial account only; password must have at least 12 characters |
 | `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.15.3`, latest `0.16.0` |
-| `LEM_GOOGLE_ROUTES_KEY` | Server-side key for the Google Routes API. Required for travel estimates between distinct coordinates. |
+| `LEM_GOOGLE_ROUTES_KEY` | Server-side key for the Google Routes API. Used for travel estimates when the Google provider is selected. |
 | `LEM_UPDATE_URL` | Optional HTTPS update/download instructions URL |
 | `LEM_EXPORT_CONCURRENCY`, `LEM_IMAGE_CONCURRENCY` | API admission slots; defaults 2/1, capped at 4/2 |
 | `LEM_DOWNLOAD_CONCURRENCY` | Simultaneous original-evidence responses per worker; default 8, capped at 16 |
@@ -99,6 +99,17 @@ Deploy the updated server for byte-range resume; updated clients safely restart 
 ### Work-order travel estimates
 
 Enable the Google Routes API for the server project. Restrict its key to that API, set an appropriate project quota and put the key in the installation's private Compose environment file. Recreate the API after changing the value. Confirm that a route between two distinct sites returns a duration. The server sends coordinates and expected departure time for driving estimates with traffic. A missing key, exhausted quota or failed lookup produces an error on the affected leg. Orders can still be managed without a route.
+
+#### TomTom traffic evaluation in Dev
+
+On the Entra development VM, run `sudo bash deploy/configure-tomtom-dev` from the Server directory with the API already running. Enter the Evaluation key at the hidden prompt. The script writes `/etc/lem/tomtom-dev/evaluation.key`. Recreate the API using both Compose files:
+
+```sh
+sudo docker compose -p lem-entra-dev --env-file /etc/lem/dev.env \
+  -f deploy/compose.entra.yml -f deploy/compose.tomtom-dev.yml up -d --build --no-deps api
+```
+
+Keep both files in subsequent Dev updates. The API selects TomTom for attribution-capable clients on the Dev origin and restricts forecasts to the two synthetic test locations. Open the saved route in the app to check the TomTom attribution and traffic delay. The pilot uses its existing routing configuration.
 
 ## First installation — on the server
 

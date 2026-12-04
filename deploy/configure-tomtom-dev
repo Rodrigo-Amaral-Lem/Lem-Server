@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Install or rotate the Dev Evaluation key from a local terminal.
+set -euo pipefail
+set +x
+[[ $(hostname -s) == lem-app-dev && $EUID -eq 0 ]] || {
+    echo 'Execute com sudo na VM lem-app-dev.' >&2
+    exit 1
+}
+gid=$(docker exec lem-entra-dev-api-1 id -g)
+[[ $gid =~ ^[0-9]+$ ]]
+dir=/etc/lem/tomtom-dev
+install -d -m 0700 "$dir"
+umask 077
+tmp=$(mktemp "$dir/.evaluation.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+IFS= read -rsp 'Chave TomTom Evaluation (introdução oculta): ' key </dev/tty
+printf '\n' >/dev/tty
+[[ -n $key && $key != *[[:space:]]* ]] || { echo 'Chave vazia ou com espaços.' >&2; exit 1; }
+printf '%s' "$key" >"$tmp"
+unset key
+chown "root:$gid" "$tmp"
+chmod 0640 "$tmp"
+mv -fT -- "$tmp" "$dir/evaluation.key"
+echo 'Chave guardada. Recrie o serviço api de Dev para montar o novo ficheiro.'

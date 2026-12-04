@@ -11,7 +11,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 # Form v10 introduces selective trip timing and editable custom-delay assessments.
 MINIMUM_CLIENT = "0.15.3"
 HEADER = "X-Lem-Client-Version"
