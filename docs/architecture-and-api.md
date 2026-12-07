@@ -49,6 +49,15 @@ checks its expiry on every authenticated request and returns 401 for expired or 
 Existing tokens retain their original expiry. The [administration console](administration.md)
 can revoke one account's sessions or all sessions, including sessions saved by client apps.
 
+For an explicit account switch, the native Entra client posts the selected LEM email to
+`/api/entra/account-selection`. The response contains a one-use `selection` reference valid
+for five minutes. The native SAML login consumes that reference, asks Microsoft to reauthenticate
+and supplies the email as a sign-in hint. The callback checks the email of the bound LEM account
+before issuing the native code. A different authenticated account receives HTTP 403. Omitting
+`selection` keeps the usual SSO flow and remains compatible with earlier clients.
+
+An Android native login can also request `android_return=true` on `/auth/saml/login`, with or without an account selection. After validating the SAML response, the server shows **Regressar à LEM**. Its link carries the state and one-use code to the registered Android app, which checks the state and exchanges the code with its PKCE verifier. Native clients that omit the option retain the loopback redirect.
+
 Administrators manage contracts, assignments and ownership. Technicians operate within assigned
 contracts and edit their own drafts. A technician cannot delete another owner's work or a closed
 report. Administrators have wider deletion/ownership actions, but database revision and context
@@ -69,6 +78,7 @@ are enabled only when `LEM_API_DOCS=1`.
 | GET `/api/health`, `/api/client-compatibility` | Public service/version-policy checks |
 | POST `/api/login`, `/api/logout` | Legacy password login and native session logout |
 | GET `/auth/saml/metadata`, `/auth/saml/login`; POST `/auth/saml/acs` | Entra metadata, application-initiated sign-in and signed response handling |
+| POST `/api/entra/account-selection` | Accept a native client's chosen email and issue a one-use reference for SAML sign-in |
 | POST `/api/entra/exchange`, `/api/entra/technicians` | Native PKCE exchange and administrator-only technician provisioning |
 | GET `/api/template` | Initial shared checklist |
 | GET/POST `/api/users` | Administrator account listing and legacy account creation |
@@ -238,7 +248,9 @@ an older DELETE receives 409. Missing revisions are treated as zero for original
 
 Administrators maintain reusable places through `GET /api/route-places` and `PUT /api/route-places/{pid}`. Each change creates a location revision. The order write can include a route, its forecast receipt and the current order revision. `POST /api/work-orders/{id}/route/preview` calculates times before saving. `GET /api/work-orders/{id}/route` returns the plan, estimates, recorded steps, changes since review and any conflict. A successful administrator review acknowledges the matching revision, signature and receipt through `PUT .../route/review`. Stale writes return 409.
 
-The forecast uses Europe/Lisbon wall times, 120 minutes per intervention by default and Google traffic estimates for each expected departure. Durations under 120 seconds count as zero. The last arrival must precede the order deadline. A changed order or place can flag future steps for review. Completed steps retain their original location revision.
+Route items include `kind`, `reference` and `contract` alongside the target, external ID and state. These fields let the client distinguish interventions at the same PCVE. Historical items can have no intervention reference.
+
+The forecast uses Europe/Lisbon wall times and defaults to 120 minutes per intervention. Its `traffic_provider` field identifies the provider consulted (`google` or `tomtom`) and is empty when all legs can be calculated locally. A queried trip under 120 seconds counts as zero and retains its provider. TomTom forecasts include attribution. The last arrival must precede the order deadline. A changed order or place can flag future steps for review. Completed steps retain their original location revision.
 
 Assigned technicians record arrivals and departures through `PUT .../route/event`. Intervention completion and final arrival are separate events. Administrators use `PUT .../route/correction` to adjust, annul or reinstate a recorded event. Each correction stores its reason, original event, actor and time. Request IDs support safe retries. `DELETE .../route` removes the plan and preserves the order, ID sequence and recorded history.
 

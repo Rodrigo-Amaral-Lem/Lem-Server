@@ -68,6 +68,10 @@ class Exchange(BaseModel):
     verifier: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
+class AccountSelection(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
 class Technician(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(default="", max_length=200)
@@ -95,6 +99,7 @@ def register(app, scope, db_dep, admin, audit, pdf, export_admission):
             raise HTTPException(503, "Certificados de assinatura do Entra indisponíveis. Tente novamente.") from None
 
     attempts, grants = OneUse(300), OneUse(60)
+    account_selections = OneUse(300)
     suffix = str(urlsplit(origin).port)
     pending_cookie = "__Host-lem-login-" + suffix
     client_cookie = "__Host-lem-client-" + suffix
@@ -132,22 +137,39 @@ def register(app, scope, db_dep, admin, audit, pdf, export_admission):
     def metadata():
         return Response(sp_settings.get_sp_metadata(), media_type="application/samlmetadata+xml", headers=HEADERS)
 
+    @app.post("/api/entra/account-selection")
+    def select_account(body: AccountSelection, response: Response):
+        email = body.email.strip()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+", email):
+            raise HTTPException(422, "Indique o email da conta LEM.")
+        # Keep the address out of the LEM browser URL and its access logs.
+        response.headers.update(HEADERS)
+        return {"selection": account_selections.issue(email)}
+
     @app.get(LOGIN)
-    def login(challenge: str = "", port: int = 0, state: str = ""):
+    def login(challenge: str = "", port: int = 0, state: str = "", selection: str | None = None,
+              android_return: bool = False):
         native = bool(challenge or port or state)
         if native and (not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge)
                        or not 1024 <= port <= 65535 or not re.fullmatch(r"[a-fA-F0-9-]{36}", state)):
             raise HTTPException(400, "Pedido da app inválido.")
         auth = OneLogin_Saml2_Auth(saml_request(LOGIN), saml_settings(origin, tenant, signing_keys()))
-        location = auth.login(return_to=origin, set_nameid_policy=False)
-        handle = attempts.issue((auth.get_last_request_id(), challenge, port, state))
+        if selection is not None and not native:
+            raise HTTPException(400, "A seleção de conta requer um pedido da app.")
+        if android_return and not native:
+            raise HTTPException(400, "O regresso ao Android requer um pedido da app.")
+        email = account_selections.consume(selection) if selection is not None else None
+        location = auth.login(return_to=origin, set_nameid_policy=False, force_authn=email is not None)
+        if email is not None:
+            location += "&" + urlencode({"login_hint": email})
+        handle = attempts.issue((auth.get_last_request_id(), challenge, port, state, email, android_return))
         response = RedirectResponse(location, status_code=303, headers=HEADERS)
         response.set_cookie(pending_cookie, handle, max_age=300, secure=True, httponly=True, samesite="none")
         return response
 
     @app.post(ACS)
     def callback(request: Request, db=Depends(db_dep), form=Depends(_saml_form)):
-        request_id, challenge, port, state = attempts.consume(request.cookies.get(pending_cookie))
+        request_id, challenge, port, state, selected_email, android_return = attempts.consume(request.cookies.get(pending_cookie))
         def verify(keys):
             try:
                 return validated_identity(saml_settings(origin, tenant, keys), saml_request(ACS), form, request_id, tenant)
@@ -165,11 +187,25 @@ def register(app, scope, db_dep, admin, audit, pdf, export_admission):
         oid = str(validated[1])
         user = bound_user(db, oid)
         if challenge:
+            # The hint is advisory for Entra. Issue a grant only for the selected LEM account.
+            if selected_email is not None and user.email.casefold() != selected_email.casefold():
+                raise HTTPException(403, "A conta autenticada não corresponde à escolhida na app. Volte a entrar.")
             if user.role == "client":
                 raise HTTPException(403, "Utilize o portal de clientes no navegador.")
             code = grants.issue((challenge, oid, user.id))
             query = urlencode({"state": state, "code": code})
-            response = RedirectResponse(f"http://127.0.0.1:{port}/lem/callback?{query}", 303, headers=HEADERS)
+            if android_return:
+                # A user gesture lets the browser hand the code to Android without opening a
+                # TCP connection to another app. The original client still has to prove PKCE.
+                href = escape(f"com.loadingelectricmobility.lem://signin/return?{query}", quote=True)
+                response = HTMLResponse(
+                    '<!doctype html><html lang="pt"><meta charset="utf-8">'
+                    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                    '<title>Entrada na LEM</title><main><h1>Entrada na LEM</h1>'
+                    '<p>Conclua a entrada na aplicação que iniciou este pedido.</p>'
+                    f'<p><a href="{href}">Regressar à LEM</a></p></main></html>', headers=HEADERS)
+            else:
+                response = RedirectResponse(f"http://127.0.0.1:{port}/lem/callback?{query}", 303, headers=HEADERS)
         else:
             if user.role != "client":
                 raise HTTPException(403, "Para entrar como técnico ou administrador, abra a app LEM.")

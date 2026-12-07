@@ -400,6 +400,8 @@ def test_commissioning_purge_resolves_a_started_order(request, backend, monkeypa
         result, = ok(api.get("/api/work-orders", headers=headers))["orders"]
         return result
 
+    reference = listing()["items"][0]["reference"]
+    assert reference.startswith("COM-")
     confirmation = {"confirmation": "APAGAR"}
     deleted = ok(api.post(job + "/trash", headers=headers, json=confirmation))
     assert listing()["items"][0]["state"] == "pending"
@@ -412,6 +414,7 @@ def test_commissioning_purge_resolves_a_started_order(request, backend, monkeypa
     assert completed["completed"] == deadline.isoformat()
     assert completed["revision"] == 2
     assert completed["items"][0]["state"] == "invalid"
+    assert completed["items"][0]["reference"] == reference
     assert "eliminado definitivamente" in completed["items"][0]["note"]
     assert api.get(report, headers=headers).status_code == 404
 

@@ -140,14 +140,59 @@ def pilot(tmp_path, monkeypatch, request):
     return c, app, (key.read_text(), cert.read_text()), cli, old_login, db_url, objects
 
 
-def start(c, native=True):
+def start(c, native=True, selected_email=None, android_return=False):
     verifier = "a" * 43
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     params = dict(challenge=challenge, port=49231, state=str(uuid4())) if native else {}
+    if android_return:
+        params["android_return"] = "true"
+    if selected_email is not None:
+        choice = c.post("/api/entra/account-selection", json={"email": selected_email})
+        assert choice.status_code == 200 and choice.headers["cache-control"] == "no-store"
+        params["selection"] = choice.json()["selection"]
     location = c.get("/auth/saml/login", params=params).headers["location"]
-    xml = etree.fromstring(zlib.decompress(base64.b64decode(parse_qs(urlsplit(location).query)["SAMLRequest"][0]), -15))
+    query = parse_qs(urlsplit(location).query)
+    xml = etree.fromstring(zlib.decompress(base64.b64decode(query["SAMLRequest"][0]), -15))
     assert xml.get("AssertionConsumerServiceURL") == ORIGIN + ACS
+    if selected_email is None:
+        assert xml.get("ForceAuthn") is None and "login_hint" not in query
+    else:
+        assert xml.get("ForceAuthn") == "true" and query["login_hint"] == [selected_email.strip()]
+        assert c.get("/auth/saml/login", params=params).status_code == 401
     return xml.get("ID"), verifier
+
+
+@pytest.mark.parametrize("android_return", [False, True])
+def test_choose_another_account(pilot, android_return):
+    c, _, keys, cli, old, _, objects = pilot
+    admin_email, tech_email = "admin@lem.pt", "tech@example.org"
+    cli("entra", "bind", old["user"]["id"], "--email", admin_email, "--role", "admin",
+        "--object-id", str(objects[admin_email]))
+    cli("entra", "create", "--role", "tech", "--email", tech_email, "--name", "Técnico de QA")
+    for selected, actual, expected_role in [(None, tech_email, "tech"),
+                                             (tech_email, tech_email, "tech"),
+                                             (admin_email.upper(), admin_email, "admin"),
+                                             (admin_email, tech_email, None)]:
+        request_id, verifier = start(c, selected_email=selected, android_return=android_return)
+        response = c.post(ACS, data=signed_form(keys, ORIGIN, request_id, object_id=str(objects[actual])))
+        if expected_role is None:
+            assert response.status_code == 403 and "location" not in response.headers
+        else:
+            if android_return:
+                assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+                link, = etree.HTML(response.content).xpath("//a/@href")
+                redirect = urlsplit(link)
+                assert (redirect.scheme, redirect.netloc, redirect.path) == ("com.loadingelectricmobility.lem", "signin", "/return")
+            else:
+                assert response.status_code == 303
+                redirect = urlsplit(response.headers["location"])
+                assert redirect.netloc == "127.0.0.1:49231"
+            params = parse_qs(redirect.query)
+            assert UUID(params["state"][0]).version == 4
+            code = params["code"][0]
+            user = c.post("/api/entra/exchange", json={"code": code, "verifier": verifier}).json()["user"]
+            assert (user["email"], user["role"]) == (actual, expected_role)
+    assert c.post("/api/entra/account-selection", json={"email": "invalid"}).status_code == 422
 
 
 def test_existing_db_round_trip(pilot, monkeypatch):

@@ -13,6 +13,7 @@ from . import route_corrections
 from . import tomtom_dev
 from .models import RoutePlaceRevision, WorkAssignee, WorkOrder, WorkOrderCancellation, WorkRoute, now
 from .stations import lock_catalogue
+from .work_orders import intervention_references
 
 
 class RouteRevision(BaseModel):
@@ -100,7 +101,12 @@ def register(app, db_dep, user_dep, admin, audit, order_for):
         data["order"] = {"id": order.id, "revision": order.revision, "start": order.start, "due": order.due,
                          "start_time": clock[0], "due_time": clock[1], "targets": [i.target for i in order.items],
                          "technicians": list(db.scalars(select(WorkAssignee.user_id).where(WorkAssignee.order_id == order.id)))}
-        data["items"] = [{"target": i.target, "external_id": i.external_id, "state": i.state} for i in order.items]
+        references = intervention_references(db, order.items)
+        data["items"] = [
+            {"target": item.target, "external_id": item.external_id, "state": item.state,
+             "kind": item.kind, "reference": references.get(item.contract_id), "contract": item.contract_name}
+            for item in order.items
+        ]
         data["allow_edit"] = not historical
         data["allow_correction"] = u.role == "admin"
         data["corrections"] = route_corrections.display_journal(db, order.id)

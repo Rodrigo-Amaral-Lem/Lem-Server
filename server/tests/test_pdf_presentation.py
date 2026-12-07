@@ -74,6 +74,43 @@ def test_damaged_evidence_retains_checkpoint_warning_without_filename():
     assert "private-upload.png" not in text
 
 
+@pytest.mark.parametrize("copied", [False, True])
+def test_section_heading_stays_with_first_question(copied):
+    report = _report()
+    report["template"] = {"sections": [
+        {"id": "EST", "title": "Equipamento", "items": [
+            {"id": "EST.18", "label": "Notas", "kind": "notes"}]},
+        {"id": "QVE", "title": "Quadro de ensaio", "items": [
+            {"id": "QVE.01", "label": "Verificar o quadro", "kind": "status"}]},
+    ]}
+    # Leave space for the heading alone, or for the heading and a question
+    # without accounting for the intervening copied-measurements line.
+    lines = 39 if copied else 41
+    report["payload"] = {"answers": {"EST.18": {"notes": "\n".join(["Linha"] * lines)}}}
+    if copied:
+        report["payload"]["qve_copy"] = {"source_station_id": "Estação A", "copied_at": "2026-12-04T10:00:00Z"}
+    pages = [p.extract_text() for p in PdfReader(BytesIO(build_pdf(report, []))).pages]
+    section_page, = [page for page in pages if "Quadro de ensaio" in page]
+    assert "QVE.01" in section_page
+    if copied:
+        assert "QVE copiado de" in section_page
+
+
+@pytest.mark.parametrize("image", ["valid", "damaged", "absent"])
+def test_current_signature_caption_appears_once(image):
+    report = _report()
+    report["template"] = {"sections": [{"id": "FIN", "title": "Final", "items": [
+        {"id": "FIN.02", "label": "Assinatura", "kind": "text"}]}]}
+    report["payload"] = {"signatures": {"FIN.02": {
+        "photo_id": "ink", "signed_by": "João Ângelo", "signed_at": "2026-12-04T10:00:00Z"}}}
+    photos = [] if image == "absent" else [SimpleNamespace(
+        id="ink", checkpoint="FIN.02", mime="image/png", data=_png() if image == "valid" else b"invalid")]
+    text = " ".join(page.extract_text() for page in PdfReader(BytesIO(build_pdf(report, photos))).pages)
+    text = " ".join(text.split())
+    assert text.count("Assinatura de João Ângelo · 04-12-2026 10:00:00") == 1
+    assert ("imagem ilegível" in text) == (image == "damaged")
+
+
 def test_corrected_report_labels_original_signature_by_photo_id(tmp_path):
     report = _report()
     report["template"] = {"sections": [{"id": "ANT", "title": "Registos anteriores", "items": [

@@ -232,8 +232,13 @@ def test_two_minute_limit_and_local_midnight(monkeypatch, seconds, expected):
     points = {"start":{"name":"Sede","latitude":40,"longitude":-8}, "end":{"name":"Hotel","latitude":41,"longitude":-8}}
     monkeypatch.setattr(rp,"google_duration",lambda *args: Decimal(seconds))
     result = rp.forecast(request, route.model_dump(mode="json"),points,{},datetime(2030,7,1,tzinfo=timezone.utc))
+    assert result["traffic_provider"] == "google"
     assert result["rows"][-1]["seconds"] == expected
     assert result["conflict"] == bool(expected)
+
+    points["end"] = dict(points["start"], name="Segundo ID no mesmo local")
+    local = rp.forecast(request, route.model_dump(mode="json"), points, {}, datetime(2030, 7, 1, tzinfo=timezone.utc))
+    assert local["traffic_provider"] == "" and local["rows"][-1]["seconds"] == 0
 
 
 def test_shared_place_invalidation_is_independent_and_survives_provider_failure(setup, monkeypatch):

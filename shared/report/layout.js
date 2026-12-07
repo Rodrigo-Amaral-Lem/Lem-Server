@@ -48,9 +48,11 @@ function renderReport(report, styles, host) {
         }
         y += 3;
     }
-    function heading(value) {
-        room(58); y += 8;
+    function heading(value, followingHeight) {
         var lines = host.wrap(str(value), width - 20, 11, true);
+        // Keep the entire section heading with the beginning of its first item.
+        room(8 + lines.length * 23 + 12 + followingHeight);
+        y += 8;
         for (var i = 0; i < lines.length; i++) {
             room(23); host.rect(left, y, width, 23, style.primary);
             host.text(lines[i], left + 10, y + 4, 11, true, "#ffffff"); y += 23;
@@ -106,10 +108,14 @@ function renderReport(report, styles, host) {
     if (additionalDetails.length) text("Dados de identificação adicionais no fim do relatório.", 9, false, muted);
     var sections = (report.template.sections || []).filter(function(section) { return (section.items || []).length; });
     if (sections.length) next();
+    var questionStartHeight = 52;
     sections.forEach(function(section) {
-        heading(section.title);
         var origin = section.id === "MAN" ? payload.measurement_copy : section.id === "QVE" ? payload.qve_copy : null;
-        if (origin) text((section.id === "MAN" ? "Medições copiadas de " : "QVE copiado de ") + str(origin.source_station_id) + " · " + host.date(origin.copied_at || ""));
+        var originText = origin ? (section.id === "MAN" ? "Medições copiadas de " : "QVE copiado de ") +
+                                  str(origin.source_station_id) + " · " + host.date(origin.copied_at || "") : "";
+        var originHeight = originText ? host.wrap(originText, width, 9, false).length * 14 + 3 : 0;
+        heading(section.title, originHeight + questionStartHeight);
+        if (originText) text(originText);
         (section.items || []).forEach(function(item) {
             var id = item.id, answer = answers[id] || {}, raw = str(answer.value), label = connectorText(item.label);
             var notes = str(answer.notes);
@@ -121,7 +127,7 @@ function renderReport(report, styles, host) {
             }
             if (/^(MAN\.0[4-6]|PC02\.0[5-7])$/.test(id)) label = label.replace("380-420 V", "360-440 V");
             if (/^(MAN\.0[7-9]|PC02\.(08|09|10))$/.test(id)) label = label.replace("200-250 V", "207-253 V");
-            room(52); text(id + " · " + label, 10, true);
+            room(questionStartHeight); text(id + " · " + label, 10, true);
             if (item.kind === "notes") {
                 if (raw.trim()) text(raw);
                 else if (!notes.trim()) text("Sem observações");
@@ -135,14 +141,15 @@ function renderReport(report, styles, host) {
             if (answer.assessment) text("Avaliação: " + answer.assessment);
             if (notes.trim()) text("Observações: " + notes);
             var signature = (payload.signatures || {})[id];
-            if (signature) text("Assinatura de " + str(signature.signed_by) + " · " + host.date(signature.signed_at || ""), 9);
+            var signatureCaption = signature ? "Assinatura de " + str(signature.signed_by) + " · " + host.date(signature.signed_at || "") : "";
             (report.photos || []).filter(function(photo) { return photo.checkpoint === id; }).forEach(function(photo) {
                 if (str(photo.mime).indexOf("video/") === 0) { text("Evidência " + id + " · Vídeo (ficheiro incluído na exportação ZIP)"); return; }
                 var isSignature = signature && signature.photo_id === photo.id;
                 var historical = historicalSignatures[photo.id];
                 var caption = "Evidência " + id;
                 if (isSignature) {
-                    caption = "Assinatura de " + str(signature.signed_by) + " · " + host.date(signature.signed_at || "");
+                    caption = signatureCaption;
+                    signatureCaption = "";
                 } else if (historical) {
                     caption = "Assinatura histórica";
                     if (historical.signed_by) caption += " de " + str(historical.signed_by);
@@ -156,12 +163,14 @@ function renderReport(report, styles, host) {
                 room(h + 40); image(photo.path, left, y, w, h); y += h + 5;
                 text(caption, 8, false, muted);
             });
+            // Older reports may retain the signer even when there is no matching image.
+            if (signatureCaption) text(signatureCaption, 9);
             y += 8;
         });
     });
     if (additionalDetails.length) {
         next();
-        heading("Dados de identificação adicionais");
+        heading("Dados de identificação adicionais", 22);
         additionalDetails.forEach(function(detail) { row(detail[0], detail[1]); });
     }
     footer();

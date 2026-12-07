@@ -23,6 +23,16 @@ WORK_ITEM_KINDS = ("preventive", *INTERVENTION_KINDS)
 RESULT_STATES = ("closed", "invalid")
 
 
+def intervention_references(db, items):
+    ids = {item.contract_id for item in items if item.kind in INTERVENTION_KINDS}
+    if not ids:
+        return {}
+    # Purged requests keep their reference so historical visits remain identifiable.
+    live = select(Contract.id, Contract.name).where(Contract.id.in_(ids))
+    removed = select(DeletedIntervention.id, DeletedIntervention.reference).where(DeletedIntervention.id.in_(ids))
+    return dict(db.execute(live.union_all(removed)).all())
+
+
 def lisbon_now():
     return datetime.now(ZoneInfo("Europe/Lisbon"))
 
@@ -274,8 +284,7 @@ def register(app, db_dep, user_dep, admin, audit):
                 .join(User, User.id == WorkAssignee.user_id).where(WorkAssignee.order_id.in_(ids))):
             assignees.setdefault(oid, []).append({"id": uid, "name": name, "role": role})
         targets = {i.target for o in orders for i in o.items}
-        references = dict(db.execute(select(Contract.id, Contract.name).where(Contract.id.in_(
-            {i.contract_id for o in orders for i in o.items if i.kind in INTERVENTION_KINDS}))).all())
+        references = intervention_references(db, (item for order in orders for item in order.items))
         chargers = {c.id: c for c in db.scalars(select(Charger).options(
                     selectinload(Charger.station), selectinload(Charger.contract_note)).where(Charger.id.in_(targets),
                     attached_charger(), ~Charger.contract_id.in_(select(ContractTrash.contract_id)))).unique()}

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from io import BytesIO
 import uuid
 import pytest
 from sqlalchemy import select, func, event
 from test_workflow import setup, add_signature
 from test_export_resources import make_report
+from test_report_delete import evidence_digest
 from app.models import Report, Photo, ReportCorrection, DeletedReport
 
 
@@ -165,7 +167,6 @@ def test_cancel_retention_stale_revision_and_ordinary_close(correction_case):
     assert c.post(f'/api/contracts/{contract["id"]}/trash',headers=h,json={'confirmation':'APAGAR'}).status_code==200
     assert c.post(f'/api/reports/{rid}/correction/commit',headers=h,json=body(draft)).status_code==423
     assert c.post(f'/api/contracts/{contract["id"]}/restore',headers=h).status_code==200
-    from test_report_delete import evidence_digest
     assert c.delete(f'/api/reports/{rid}', headers=h,
                     params={"base_revision": 1, "evidence_digest": evidence_digest(draft)}).status_code == 200
     assert c.delete(f'/api/reports/{rid}?base_revision=1',headers=h).status_code==200
@@ -206,20 +207,78 @@ def test_failure_after_deleting_original_rolls_back_everything(correction_case):
     assert c.post(f'/api/reports/{draft["id"]}/correction/commit',headers=h,json=body(draft)).status_code==200
 
 
-@pytest.mark.parametrize('iteration',range(6))
-def test_cancel_racing_commit_never_removes_both_reports(correction_case,iteration):
-    c,h,contract,app,original=correction_case
-    draft=start(correction_case); rid=draft['id']
-    with ThreadPoolExecutor(2) as pool:
-        commit=pool.submit(c.post,f'/api/reports/{rid}/correction/commit',headers=h,json=body(draft))
-        cancel=pool.submit(c.delete,f'/api/reports/{rid}?base_revision=1&correction_only=true',headers=h)
-        results=[commit.result(),cancel.result()]
-    assert sorted(r.status_code for r in results) in ([200,409],[200,410]),[r.text for r in results]
+@pytest.mark.parametrize("winner", ["cancel", "commit"])
+def test_cancel_racing_commit_never_removes_both_reports(correction_case, winner):
+    client, headers, _, app, original = correction_case
+    draft = start(correction_case)
+    original_url = f"/api/reports/{original['id']}"
+    draft_url = f"/api/reports/{draft['id']}"
+    signature_id = original["payload"]["signatures"]["FIN.02"]["photo_id"]
+    signature = client.get(f"{original_url}/photos/{signature_id}", headers=headers)
+    signature.raise_for_status()
+    changes = body(draft)
+
+    def cancel():
+        return client.delete(draft_url, headers=headers, params={
+            "base_revision": draft["revision"], "correction_only": True,
+            "evidence_digest": evidence_digest(draft),
+        })
+
+    def commit():
+        return client.post(draft_url + "/correction/commit", headers=headers, json=changes)
+
+    # Hold the first transaction after it writes its tombstone. Let the second
+    # request enter the database before the first can publish its changes.
+    tombstone_written = Event()
+    competing_read = Event()
+
+    def wait_for_competitor(connection, cursor, statement, params, context, many):
+        if statement.lower().lstrip().startswith("insert into deleted_reports"):
+            tombstone_written.set()
+            assert competing_read.wait(10), "Second request did not read the correction"
+
+    def notice_read(connection, cursor, statement, params, context, many):
+        if tombstone_written.is_set() and "FROM reports" in statement and "WHERE reports.id =" in statement:
+            competing_read.set()
+
+    engine = app.state.factory.kw["bind"]
+    first, second = (cancel, commit) if winner == "cancel" else (commit, cancel)
+    event.listen(engine, "after_cursor_execute", wait_for_competitor)
+    event.listen(engine, "before_cursor_execute", notice_read)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(first)
+            try:
+                assert tombstone_written.wait(10), "First request did not reach its write"
+                rejected = second()
+            finally:
+                competing_read.set()
+            accepted = pending.result(timeout=10)
+    finally:
+        event.remove(engine, "before_cursor_execute", notice_read)
+        event.remove(engine, "after_cursor_execute", wait_for_competitor)
+
+    assert accepted.status_code == 200, accepted.text
+    assert rejected.status_code in (409, 410), rejected.text
+    if winner == "cancel":
+        saved = client.get(original_url, headers=headers).json()
+        assert saved == original
+        assert client.get(draft_url, headers=headers).status_code == 410
+    else:
+        saved = client.get(draft_url, headers=headers).json()
+        assert saved == accepted.json()
+        assert saved["id"] == draft["id"] and saved["identifier"] == original["identifier"]
+        assert saved["owner_id"] == original["owner_id"]
+        assert saved["payload"]["answers"]["FIN.03"] == changes["payload"]["answers"]["FIN.03"]
+        gone = client.get(original_url, headers=headers)
+        assert gone.status_code == 410 and gone.json()["detail"]["replacement_id"] == draft["id"]
+    assert saved["status"] == "closed"
+    saved_signature = saved["payload"]["signatures"]["FIN.02"]["photo_id"]
+    fetched = client.get(f"/api/reports/{saved['id']}/photos/{saved_signature}", headers=headers)
+    assert fetched.status_code == 200 and fetched.content == signature.content
     with app.state.factory() as db:
-        reports=list(db.scalars(select(Report)))
-        assert len(reports)==1
-        assert reports[0].status=='closed'
-        assert db.scalar(select(func.count()).select_from(Photo).where(Photo.report_id==reports[0].id))==len(original['photos'])
+        assert db.scalars(select(Report.id)).all() == [saved["id"]]
+        assert db.scalar(select(func.count()).select_from(Photo)) == len(original["photos"])
 
 
 def test_begin_racing_original_deletion_has_recoverable_outcome(correction_case):

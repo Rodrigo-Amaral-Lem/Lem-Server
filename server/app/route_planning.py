@@ -253,7 +253,7 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
     previous = None
     totals = defaultdict(lambda: {"travel": 0, "work": 0, "visit": 0})
     crosses_midnight = False
-    used_tomtom = False
+    traffic_provider = ""
 
     def add_duration(category, start, end):
         nonlocal crosses_midnight
@@ -289,9 +289,10 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
                     try:
                         if tomtom:
                             estimate, traffic_delay = tomtom_dev.travel_time(origin, dest, when)
-                            used_tomtom = True
+                            traffic_provider = "tomtom"
                         else:
                             estimate = google_duration(origin, dest, when)
+                            traffic_provider = "google"
                     except HTTPException as error:
                         raise HTTPException(error.status_code, f"{previous['name']} → {point['name']}: {error.detail}") from error
                     seconds = math.ceil(estimate) if estimate >= 120 else 0
@@ -314,10 +315,9 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
         if traffic_delay is not None:
             rows[-1]["traffic_delay_seconds"] = traffic_delay
     result = {"rows": rows, "totals": totals, "crosses_midnight": crosses_midnight, "conflict": cursor >= deadline}
-    if tomtom:
-        result["traffic_provider"] = "tomtom" if used_tomtom else ""
-        if used_tomtom:
-            result["attribution"] = tomtom_dev.attribution()
+    result["traffic_provider"] = traffic_provider
+    if traffic_provider == "tomtom":
+        result["attribution"] = tomtom_dev.attribution()
     return result
 
 
