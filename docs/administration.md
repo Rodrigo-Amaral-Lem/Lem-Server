@@ -131,10 +131,13 @@ column preserves them. A standalone PCVE catalogue import ignores the column. Ad
 can also edit notes in the app using the notes icon beside the contract card's navigation button.
 
 An explicitly mapped notes column belongs to the membership even if it has a custom header
-in the Stations template. When that column contains formulas, recalculate and save the workbook
-in Excel before importing. Preview identifies cells without a usable calculated result and the
-server blocks the import until they are corrected. Preview also identifies the row and cell of an
-invalid connector count. Correct the workbook before importing any rows in that batch.
+in the Stations template. Recalculate and save the workbook in Excel when any mapped field
+contains a formula. Preview identifies the cell if its calculated result is missing. A deliberately
+blank mapped optional field can clear the existing value when the workbook is reimported.
+
+Enter latitude between −90 and 90 and longitude between −180 and 180. Both decimal commas and
+decimal points are accepted. Preview identifies the cell for an invalid coordinate or connector
+count. Correct the marked cells before confirming the batch.
 
 If the connection drops after you confirm a preview, retry that same preview. The server returns
 its recorded result and preserves notes edited since the import. Start a new preview when you

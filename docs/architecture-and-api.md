@@ -250,6 +250,8 @@ Administrators maintain reusable places through `GET /api/route-places` and `PUT
 
 Route items include `kind`, `reference` and `contract` alongside the target, external ID and state. These fields let the client distinguish interventions at the same PCVE. Historical items can have no intervention reference.
 
+When a technician visits stops out of order, the forecast starts the remaining journey from the most recent field record. It keeps the pending stops in their planned order and returns the rows in the order shown to the dispatcher. Editing a place triggers review while a pending stop still uses it.
+
 The forecast uses Europe/Lisbon wall times and defaults to 120 minutes per intervention. Its `traffic_provider` field identifies the provider consulted (`google` or `tomtom`) and is empty when all legs can be calculated locally. A queried trip under 120 seconds counts as zero and retains its provider. TomTom forecasts include attribution. The last arrival must precede the order deadline. A changed order or place can flag future steps for review. Completed steps retain their original location revision.
 
 Assigned technicians record arrivals and departures through `PUT .../route/event`. Intervention completion and final arrival are separate events. Administrators use `PUT .../route/correction` to adjust, annul or reinstate a recorded event. Each correction stores its reason, original event, actor and time. Request IDs support safe retries. `DELETE .../route` removes the plan and preserves the order, ID sequence and recorded history.
@@ -311,7 +313,7 @@ sorted by photo ID. The API returns 409 on a mismatch or a missing digest for a 
 An empty list hashes to the SHA-256 of an empty string. Retrying a completed delete returns its
 tombstone acknowledgement.
 
-The creator follows automatically. Other administrators subscribe through `PUT /api/work-orders/{id}/follow`. A follower can unsubscribe after completion. Each installation reads its signed-in user's inbox at `GET /api/work-order-notices/{device}` and acknowledges individual notifications with a PUT to the appended notice UUID. Start notices are returned during the Lisbon start day from 07:00 inclusive to 20:00 exclusive. Old unacknowledged start dates expire. Assignment, impediment and completion events survive offline periods.
+The creator follows automatically. Other administrators subscribe through `PUT /api/work-orders/{id}/follow`. A follower can unsubscribe after completion. Each installation reads its signed-in user's inbox at `GET /api/work-order-notices/{device}` and acknowledges individual notifications with a PUT to the appended notice UUID. Repeating an acknowledgement succeeds. If reassignment withdrew a notice after the phone fetched its inbox, the acknowledgement also succeeds and the phone can continue with the remaining notices. Start notices are returned during the Lisbon start day from 07:00 inclusive to 20:00 exclusive. Old unacknowledged start dates expire. Assignment, impediment and completion events survive offline periods.
 
 ### Visit writes and exports in 0.5.4
 

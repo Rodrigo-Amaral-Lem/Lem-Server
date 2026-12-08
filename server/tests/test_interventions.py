@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import openpyxl
 import pytest
+from openpyxl.chart import BarChart, Reference
 from pypdf import PdfReader
 from sqlalchemy import select, func
 
@@ -65,6 +66,38 @@ def test_import_atomic_membership_dates_and_retries(setup, today):
     assert import_contract(client, admin, ["007"], key=key).status_code == 409
     with app.state.factory() as db:
         assert db.scalar(select(func.count()).select_from(CorrectiveCoverage)) == 2
+
+
+def test_corrective_coverage_reads_only_the_first_excel_tab(setup, today):
+    client, admin, preventive, _ = setup
+    label = "Ação-Â North"
+    upload(client, admin, preventive["id"], True, xlsx((label,))).raise_for_status()
+    book = openpyxl.Workbook()
+    lookup = book.active
+    lookup.title = "Dados de apoio"
+    lookup.append([label, 4])
+    summary = book.create_chartsheet("Resumo", 0)
+    chart = BarChart()
+    chart.add_data(Reference(lookup, min_col=2, min_row=1, max_row=1))
+    summary.add_chart(chart)
+    key = str(uuid4())
+
+    def submit():
+        file = BytesIO()
+        book.save(file)
+        return client.put(f"/api/corrective-contracts/{key}", headers=admin,
+                          data={"company": "Âncora", "name": "North",
+                                "start": today.isoformat(), "end": today.isoformat()},
+                          files={"file": ("Cobertura.xlsx", file.getvalue())})
+
+    rejected = submit()
+    assert rejected.status_code == 422
+    assert "primeira folha" in rejected.json()["detail"]
+    assert client.get("/api/corrective-contracts", headers=admin).json() == []
+    book.move_sheet(lookup, offset=-1)
+    accepted = submit()
+    accepted.raise_for_status()
+    assert accepted.json()["count"] == 1
 
 
 @pytest.mark.parametrize("backend", ["setup", "postgres_setup"])

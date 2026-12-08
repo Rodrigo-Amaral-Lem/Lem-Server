@@ -555,10 +555,13 @@ def register(app, db_dep, user_dep, admin, audit):
     def received(device: UUID, nid: UUID, u=Depends(user_dep), db=Depends(db_dep)):
         from sqlalchemy.dialects.postgresql import insert as pg_insert
         from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-        event = db.get(WorkNotice, str(nid))
-        if not event or event.user_id != u.id:
-            raise HTTPException(404, "Aviso inexistente.")
         insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-        db.execute(insert(NoticeReceipt).values(notice_id=str(nid), device=str(device)).on_conflict_do_nothing())
+        owned_notice = select(WorkNotice.id).where(WorkNotice.id == str(nid), WorkNotice.user_id == u.id)
+        # A withdrawn notice is already absent from this user's inbox. Accept
+        # that no-op so the phone can acknowledge the rest of the same batch.
+        # PostgreSQL locks the source against deletion during the insert.
+        source = owned_notice.add_columns(literal(str(device))).with_for_update(read=True, key_share=True)
+        receipt = insert(NoticeReceipt).from_select(["notice_id", "device"], source).on_conflict_do_nothing()
+        db.execute(receipt)
         db.commit()
         return {"ok": True}

@@ -117,17 +117,29 @@ def test_route_lifecycle_and_location_history(backend, request, monkeypatch):
     assert register("end", "arrived").status_code == 409
     register("start", "departed").raise_for_status()
     assert register("overnight", "departed").status_code == 409
+    place(hotel, 1, 44, "São João Guest House").raise_for_status()
+    assert listing()["route_review"]
     register("overnight", "arrived").raise_for_status()
-    place(hotel, 1, 45, "São João Guest House").raise_for_status()
+    place(hotel, 2, 45, "São João Guest House").raise_for_status()
+    # This place occurs only at the overnight stop, whose arrival froze its location.
+    assert not listing()["route_review"] and not view(admin)["needs_review"]
+    # The office is also the pending final stop. Only that change needs a review.
+    place(office, 3, 45, "Sede Âncora").raise_for_status()
+    shown = view(admin)
+    assert shown["needs_review"] and len(shown["changes"]) == 1
+    assert "Sede Âncora" in shown["changes"][0]
+    client.put(url + "/route/review", headers=admin, json={
+        key: shown[key] for key in ("revision", "signature", "receipt")}).raise_for_status()
+    assert not listing()["route_review"]
     register("overnight", "departed").raise_for_status()
-    assert view(tech)["history"]["overnight"]["point"]["latitude"] == 42
+    assert view(tech)["history"]["overnight"]["point"]["latitude"] == 44
     for item in listing()["items"]:
         client.put(url+"/items/"+item["id"]+"/invalid", headers=tech, json={
             "revision":listing()["revision"], "note":"Indisponível · field check"}).raise_for_status()
     register("end", "arrived").raise_for_status()
     closed = view(admin)
     assert closed["closed"] and closed["history"]["end"]["arrived"]
-    place(office, 3, 46, "Sede Âncora").raise_for_status()
+    place(office, 4, 46, "Sede Âncora").raise_for_status()
     assert view(admin)["points"] == closed["points"]
     assert not listing()["route_review"]
     exercise_event_corrections(client, admin, tech, uid, url, closed, listing, app)
@@ -321,6 +333,39 @@ def test_reorder_only_changes_pending_ids_after_recorded_occurrences():
     result = rp.reconcile(plan,items,history)
     assert [s["id"] for s in result["steps"]] == ["start",first,"hotel",third,second,"end"]
     rp.validate_steps(result, [third,first,second], history,plan)
+
+
+def test_out_of_sequence_completion_preserves_remaining_journey(monkeypatch):
+    office, pending, finished = (str(uuid4()) for _ in range(3))
+    steps = [rp.Step(id="start", kind="start", place=office),
+             rp.Step(id=pending, kind="item", minutes=90), rp.Step(id=finished, kind="item"),
+             rp.Step(id="end", kind="end", place=office)]
+    route = rp.Itinerary(steps=steps)
+    request = rp.ForecastRequest(revision=3, start="2030-01-08", due="2030-01-08",
+                                 start_time="08:00", due_time="10:15",
+                                 targets=[pending, finished], route=route)
+    points = {sid: {"id": sid, "name": label, "latitude": lat, "longitude": -8}
+              for sid, label, lat in (("start", "Sede Âncora", 39), (pending, "Estação A", 40),
+                                      (finished, "Station B", 41))}
+    points["end"] = points["start"]
+    history = {"start": {"departed": "2030-01-08T08:00:00+00:00"},
+               finished: {"departed": "2030-01-08T08:50:00+00:00"}}
+    legs = []
+
+    def drive(origin, destination, departure):
+        legs.append((origin[0], destination[0]))
+        return Decimal("600")
+
+    monkeypatch.setattr(rp, "google_duration", drive)
+    now = datetime(2030, 1, 8, 9, tzinfo=timezone.utc)
+    result = rp.forecast(request, route.model_dump(mode="json"), points, history, now)
+    rows = {row["id"]: row for row in result["rows"]}
+    assert list(rows) == ["start", pending, finished, "end"]
+    assert legs == [(41, 40), (40, 39)]
+    assert rows[finished]["departed"] == history[finished]["departed"]
+    assert rows[pending]["arrived"] == "2030-01-08T09:10:05+00:00"
+    assert rows["end"]["arrived"] == "2030-01-08T10:50:05+00:00"
+    assert result["conflict"]
 
 
 def test_continuous_work_across_midnight_uses_both_daily_totals():

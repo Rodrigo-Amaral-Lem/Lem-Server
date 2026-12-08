@@ -231,12 +231,12 @@ def test_early_preventive_closure_keeps_mixed_order_scheduled(field, monkeypatch
         assert ok(api.put(draft_path, headers=owner, json=payload))["work_item_id"] == payload["work_item_id"]
 
 
-@pytest.mark.parametrize("kind", ["corrective", "commissioning"])
+@pytest.mark.parametrize("kind", ["preventive", "corrective", "commissioning"])
 def test_order_crew_can_resolve_corrected_uuid_after_missing_two_corrections(field, kind):
     api, admin, charger, _ = field
     past_id, past_crew = account(api, admin, "past-crew")
     current_id, current_crew = account(api, admin, "current-crew")
-    target, _ = intervention(api, admin, charger, kind)
+    target = charger["id"] if kind == "preventive" else intervention(api, admin, charger, kind)[0]
     old_order, old_item, _ = plan(api, admin, [past_id], target)
     mark_impeded(api, old_order, old_item, past_crew)
     _, item, _ = plan(api, admin, [current_id], target)
@@ -244,9 +244,11 @@ def test_order_crew_can_resolve_corrected_uuid_after_missing_two_corrections(fie
     path = f"/api/reports/{original_id}"
     payload = draft_body(target, item)
     ok(api.put(path, headers=current_crew, json=payload))
+    _, photo_bytes = add_photo(api, current_crew, path)
     add_signature(api, current_crew, original_id, payload["payload"])
     closing = {**payload, "base_revision": 1, "status": "closed"}
     replaced = ok(api.put(path, headers=current_crew, json=closing))
+    assert replaced["work_item_id"] == item
     desktop = {**admin, "X-Lem-Client-Platform": "windows"}
     for _ in range(2):
         working = ok(api.post(f"/api/reports/{replaced['id']}/corrections", headers=desktop, json={
@@ -254,13 +256,21 @@ def test_order_crew_can_resolve_corrected_uuid_after_missing_two_corrections(fie
         }))
         replaced = ok(api.post(f"/api/reports/{working['id']}/correction/commit", headers=desktop,
                                json=correction_body(working)))
+        assert replaced["work_item_id"] == item
 
-    assert ok(api.get(f"/api/reports/{replaced['id']}", headers=current_crew))["status"] == "closed"
+    saved = ok(api.get(f"/api/reports/{replaced['id']}", headers=current_crew))
+    assert saved["status"] == "closed" and saved["work_item_id"] == item
+    photo, = [p for p in saved["photos"] if p["checkpoint"] == "FIN.03"]
+    download = api.get(f"/api/reports/{saved['id']}/photos/{photo['id']}", headers=current_crew)
+    assert download.is_success and download.content == photo_bytes
     stale_reads = [api.get(path + suffix, headers=current_crew) for suffix in ("", "/exists")]
     for response in [*stale_reads, api.put(path, headers=current_crew, json=closing)]:
         assert response.status_code == 410
         assert response.json()["detail"]["replacement_id"] == replaced["id"]
     assert api.get(path + "/exists", headers=past_crew).status_code == 403
+    crew_order, = ok(api.get("/api/work-orders", headers=current_crew))["orders"]
+    result, = crew_order["items"]
+    assert result["id"] == item and result["report_id"] == saved["id"]
 
 
 def test_transfer_choices_use_the_exact_bound_visit(field):

@@ -112,7 +112,7 @@ def register(app, db_dep, user_dep, admin, audit, order_for):
         data["corrections"] = route_corrections.display_journal(db, order.id)
         data["completed"] = bool(order.completed)
         if data["needs_review"]:
-            basis = rp.review_basis(order, clock, plan["steps"], places)
+            basis = rp.review_basis(order, clock, plan["steps"], rp.places_for_review(route, places))
             data["changes"] = rp.changes_since_review(route.plan.get("basis"), basis, places)
         admin_id = u.id if u.role == "admin" else None
         db.rollback()
@@ -143,15 +143,18 @@ def register(app, db_dep, user_dep, admin, audit, order_for):
         if not route or route.closed or db.get(WorkOrderCancellation, order.id):
             raise HTTPException(409, "A rota já não está em planeamento.")
         places = rp.latest_places(db)
-        signature = rp.order_signature(order, rp.hours(db, order.id), route, places)
+        clock = rp.hours(db, order.id)
+        signature = rp.order_signature(order, clock, route, places)
         if order.revision != body.revision or body.signature != signature:
             raise HTTPException(409, "A rota mudou durante a revisão. Volte a abri-la.")
         plan = rp.reconcile(route.plan, order.items, route.history)
         points = rp.points_for(db, plan, places, route.history, route.plan["points"])
         rp.require_preview(db, body.receipt, u.id, rp.digest(["review", str(oid), order.revision, signature, points]))
-        basis = rp.review_basis(order, rp.hours(db, order.id), plan["steps"], places)
+        basis = rp.review_basis(order, clock, plan["steps"], rp.places_for_review(route, places))
         route.plan = {**plan, "points": points, "basis": basis}
-        route.reviewed = signature
+        # A recorded stop can predate this review and use a newer snapshot than
+        # the previous plan. Acknowledge the exact snapshots now being stored.
+        route.reviewed = rp.order_signature(order, clock, route, places)
         db.commit()
         return {"ok": True}
 

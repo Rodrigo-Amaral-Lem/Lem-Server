@@ -4,10 +4,12 @@
 """Independent station identity, contract membership, and verified field updates."""
 from copy import deepcopy
 from datetime import datetime
-import re
 from sqlalchemy import select, update
 from .checklist import connector_names, connector_text
-from .import_profiles import FIELDS, clean_station_details, is_contract_notes, obsolete_station_field
+from .import_profiles import (
+    COORDINATE_LIMITS, FIELDS, clean_station_details, is_contract_notes, obsolete_station_field,
+    station_coordinate_text,
+)
 from .models import Station, StationCatalogueLock, Charger, now
 from .measurements import not_applicable
 import uuid
@@ -69,11 +71,8 @@ def edit_station(station, base_updated, edits, actor_id):
         value = raw.strip()
         if len(value) > 32767:
             raise ValueError("O valor excede o limite de uma célula Excel: " + field)
-        if field in ("latitude", "longitude") and value:
-            number = value.replace(",", ".")
-            limit = 90 if field == "latitude" else 180
-            if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", number) or abs(float(number)) > limit:
-                raise ValueError("Coordenada inválida: " + field)
+        if field in COORDINATE_LIMITS:
+            value = station_coordinate_text(field, value)
         if field == "connectors":
             value = connector_text(value)
             connector_names(value)

@@ -51,7 +51,11 @@ def coverage_for(station_id, day):
 def spreadsheet_ids(data):
     book = workbook(data, data_only=False)
     try:
-        sheet = book.worksheets[0]
+        # openpyxl excludes chart sheets from worksheets, even if they are the first tab.
+        worksheets = book.worksheets
+        if not worksheets or worksheets[0].title != book.sheetnames[0]:
+            raise HTTPException(422, "A primeira folha do Excel deve conter os IDs de PCVE na coluna A.")
+        sheet = worksheets[0]
         # Producers may omit or understate worksheet dimensions.
         sheet.reset_dimensions()
         rows = {}

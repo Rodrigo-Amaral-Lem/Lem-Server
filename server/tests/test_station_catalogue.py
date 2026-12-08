@@ -10,6 +10,7 @@ import json
 from threading import Barrier
 
 import openpyxl
+import pytest
 from app.models import ContractTrash, Station
 from test_stations_055 import draft
 from test_workflow import MAPPING, setup, upload
@@ -55,6 +56,56 @@ def test_excel_error_cells_block_catalogue_and_contract_imports(setup):
         assert errors == [("A3", "external_id"), ("B4", "model")]
         assert send(True).status_code == 422
         assert read(client, admin) == before
+
+
+@pytest.mark.parametrize("target", ["catalogue", "contract"])
+def test_workbook_reimport_preserves_station_on_bad_formulas_or_coordinates(setup, target):
+    client, admin, contract, _ = setup
+    desktop = {**admin, "X-Lem-Client-Platform": "windows"}
+    url = "/api/stations/import" if target == "catalogue" else f"/api/contracts/{contract['id']}/import"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Estações"
+    sheet.append(["ID", "Modelo", "Latitude", "Longitude"])
+    sheet.append([12, "Estações Âncora / Charging", "40,2", -0.00001])
+    sheet["A2"].number_format = "00000"
+    sheet.append(["SUL", "South", -90, "180"])
+    mapping = {"sheet": sheet.title, "columns": {
+        "external_id": "ID", "model": "Modelo", "latitude": "Latitude", "longitude": "Longitude",
+    }}
+
+    def send(commit):
+        data = BytesIO()
+        workbook.save(data)
+        return client.post(url, headers=desktop, files={"file": ("estações.xlsx", data.getvalue())},
+                           data={"mapping": json.dumps(mapping), "commit": str(commit).lower()})
+
+    send(True).raise_for_status()
+    before = read(client, desktop)
+    north = next(row for row in before if row["external_id"] == "00012")
+    assert north["details"]["model"] == "Estações Âncora / Charging"
+    assert north["details"]["latitude"] == "40,2"
+    assert north["details"]["longitude"] == "-0.00001"
+
+    sheet["B2"] = '="Estações "&"Âncora"'
+    sheet["C3"] = "402,00"
+    sheet["D3"] = "oeste"
+    preview = send(False)
+    preview.raise_for_status()
+    assert [(e["cell"], e["field"]) for e in preview.json()["errors"]] == [
+        ("B2", "model"), ("C3", "latitude"), ("D3", "longitude"),
+    ]
+    assert send(True).status_code == 422
+    assert read(client, desktop) == before
+
+    sheet["B2"] = None
+    sheet["C3"] = None
+    sheet["D3"] = "-180"
+    send(True).raise_for_status()
+    rows = {row["external_id"]: row for row in read(client, desktop)}
+    assert rows["00012"]["details"]["model"] == ""
+    assert rows["SUL"]["details"]["latitude"] == ""
+    assert rows["SUL"]["details"]["longitude"] == "-180"
 
 
 def second_contract(client, headers):

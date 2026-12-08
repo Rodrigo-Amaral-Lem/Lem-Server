@@ -9,7 +9,7 @@ from sqlalchemy import select, func, event
 from test_workflow import setup, add_signature
 from test_export_resources import make_report
 from test_report_delete import evidence_digest
-from app.models import Report, Photo, ReportCorrection, DeletedReport
+from app.models import Audit, Report, Photo, ReportCorrection, DeletedReport
 
 
 @pytest.fixture
@@ -66,6 +66,10 @@ def test_atomic_replacement_preserves_evidence_owner_and_retry(correction_case,p
         assert db.get(Report, original['id']) is None
         assert db.scalar(select(func.count()).select_from(Photo).where(Photo.report_id==original['id']))==0
         assert db.get(DeletedReport, original['id'])
+        changes = list(db.scalars(select(Audit.action).where(
+            Audit.target == draft['id'], Audit.action.in_(('report.correction.begin', 'report.correction.commit'))
+        )))
+        assert sorted(changes) == ['report.correction.begin', 'report.correction.commit']
     rows = c.get(f'/api/contracts/{contract["id"]}/chargers',headers=h).json()
     row = next(r for r in rows if r['id']==draft['charger_id'])
     assert [r['id'] for r in row['reports']]==[draft['id']]

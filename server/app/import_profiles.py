@@ -8,6 +8,7 @@
 
 import re
 import unicodedata
+from decimal import Decimal
 
 STATIONS_PROFILE = "lem-stations-v1"
 # column, field, source header, required
@@ -44,6 +45,24 @@ FIELDS = [
     "power_limit",
     "connectors",
 ]
+
+COORDINATE_LIMITS = {"latitude": 90, "longitude": 180}
+
+
+def station_coordinate_text(field, value):
+    """Validate a station coordinate and preserve the operator's decimal spelling."""
+    if value is None:
+        return ""
+    # A numeric Excel cell can be close enough to zero that Python prints an
+    # exponent. The station editor and map accept plain decimal text.
+    text = format(Decimal(str(value)), "f") if isinstance(value, float) else str(value).strip()
+    if text:
+        number = text.replace(",", ".")
+        if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", number):
+            raise ValueError("Coordenada inválida: " + field)
+        if Decimal(number).copy_abs() > COORDINATE_LIMITS[field]:
+            raise ValueError("Coordenada inválida: " + field)
+    return text
 
 
 def is_operator_header(label):

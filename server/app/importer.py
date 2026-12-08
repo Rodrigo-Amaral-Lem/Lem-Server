@@ -20,6 +20,7 @@ if not DEFUSEDXML:
     raise RuntimeError("Excel imports require defusedxml protection")
 
 from .import_profiles import (
+    COORDINATE_LIMITS,
     FIELDS,
     obsolete_station_field,
     clean_station_details,
@@ -30,6 +31,7 @@ from .import_profiles import (
     STATIONS_PROFILE,
     is_stations_header,
     recommended,
+    station_coordinate_text,
 )
 
 
@@ -117,6 +119,20 @@ def cell_text(cell, identifier=False):
         if float(value).is_integer():
             return str(int(value))
     return str(value).strip()
+
+
+def mapped_cell_text(field, cell, formula_cell):
+    # The cached view alone cannot distinguish an uncalculated formula from an
+    # intentionally cleared field. An import can replace existing station data.
+    if formula_cell.data_type == "f" and (cell.value is None or cell.data_type == "e"):
+        raise ValueError("recalcule a fórmula e guarde o Excel.")
+    if cell.data_type == "e":
+        raise ValueError(f"corrija o erro do Excel ({cell.value}).")
+    if field in COORDINATE_LIMITS:
+        return station_coordinate_text(field, cell.value)
+    if field == "contract_notes":
+        return normalize_contract_notes("" if cell.value is None else str(cell.value))
+    return cell_text(cell, identifier=field in ("external_id", "serial", "cpe"))
 
 
 # Resolve explicit headers, collect row/cell errors, and return records without writing the DB.
@@ -209,59 +225,30 @@ def parse(data, mapping, *, contract_notes=True):
         records = []
         seen = set()
         errors = []
-        if contract_notes and note_index is not None:
-            # Read formula metadata alongside cached results from the same
-            # validated bytes. Never evaluate formulas or mistake a missing
-            # cached result for the administrator deliberately clearing a note.
-            formulas = openpyxl.load_workbook(BytesIO(data), read_only=True, data_only=False)
-            note_cells = formulas[sheet].iter_rows(min_row=row + 1, max_row=min(s.max_row or 100001, 100001),
-                                                   min_col=note_index + 1, max_col=note_index + 1)
-        for num, values in enumerate(
-            s.iter_rows(
-                min_row=row + 1,
-                max_row=min(s.max_row or 100001, 100001),
-                max_col=min(s.max_column or 256, 256),
-                values_only=False,
-            ),
-            row + 1,
-        ):
+        formulas = openpyxl.load_workbook(BytesIO(data), read_only=True, data_only=False)
+        row_bounds = {"min_row": row + 1, "max_row": min(s.max_row or 100001, 100001),
+                      "max_col": min(s.max_column or 256, 256)}
+        rows = zip(s.iter_rows(**row_bounds), formulas[sheet].iter_rows(**row_bounds), strict=True)
+        for num, (values, formula_cells) in enumerate(rows, row + 1):
             if num > 100000 or num * min(s.max_column or 256, 256) > 2000000:
                 raise HTTPException(422, "Excel excede limites de linhas/células")
             # Ignore formatted but empty rows and annotations outside the data table.
             relevant = values[:14] if standard else values
-            note = ""
-            if formulas is not None:
-                formula_cell, = next(note_cells)
-                value_cell = values[note_index] if note_index < len(values) else None
-                raw = value_cell.value if value_cell is not None else None
-                if formula_cell.data_type == "f" and (raw is None or value_cell.data_type == "e"):
-                    cell = formula_cell.coordinate
-                    errors.append({"row": num, "cell": cell, "field": "contract_notes",
-                                   "error": f"{cell}: recalcule a fórmula de Notas e guarde o Excel."})
-                    continue
-                note = normalize_contract_notes("" if raw is None else str(raw))
-            # Excel error cells carry strings such as #REF! even in data-only mode.
-            # Check the stored type so deliberately entered text remains valid.
+            rec = {}
             row_errors = []
             for field, column in imported_cells.items():
-                if column < len(values) and values[column].data_type == "e":
-                    cell = values[column]
-                    row_errors.append({"row": num, "cell": cell.coordinate, "field": field,
-                                       "error": f"{cell.coordinate}: corrija o erro do Excel ({cell.value})."})
+                try:
+                    rec[field] = mapped_cell_text(field, values[column], formula_cells[column])
+                except ValueError as error:
+                    cell = f"{openpyxl.utils.get_column_letter(column + 1)}{num}"
+                    row_errors.append({"row": num, "cell": cell, "field": field, "error": f"{cell}: {error}"})
             if row_errors:
                 errors.extend(row_errors)
                 continue
+            note = rec.pop("contract_notes", "")
             if not note and not any(c.value is not None and str(c.value).strip()
                                     for i, c in enumerate(relevant) if i != note_index):
                 continue
-            rec = {
-                key: (
-                    cell_text(values[i], key in ["external_id", "serial", "cpe"])
-                    if i < len(values)
-                    else ""
-                )
-                for key, i in indexes.items()
-            }
             ext = rec.pop("external_id", "")
             # Canonical display terminology; source below retains the original cell.
             if "connectors" in rec:

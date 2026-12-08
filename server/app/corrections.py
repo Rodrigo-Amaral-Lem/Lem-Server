@@ -90,6 +90,7 @@ def checked_times(payload):
 
 
 def begin(db, user, source, new_id, revision, current_template=None):
+    """Return the editable copy and whether this request created it."""
     desktop_admin(db, user)
     try:
         uuid.UUID(new_id)
@@ -103,7 +104,7 @@ def begin(db, user, source, new_id, revision, current_template=None):
             raise HTTPException(409, "Este identificador já pertence a outra operação")
         report = db.get(Report, new_id)
         persist_upgrade(db, report, current_template, correction=True)
-        return report
+        return report, False
     source = db.scalar(select(Report).where(Report.id == source.id).with_for_update()
                        .execution_options(populate_existing=True))
     if not source or source.status != "closed" or source.revision != revision:
@@ -142,10 +143,11 @@ def begin(db, user, source, new_id, revision, current_template=None):
         original_owner_id=source.owner_id, photo_map=photo_map, identity_baseline=identity_baseline)
     db.add(correction)
     db.flush()
-    return report
+    return report, True
 
 
 def commit(db, user, report, body, validate, current_template=None):
+    """Return the closed replacement and whether this request accepted it."""
     desktop_admin(db, user)
     correction = db.get(ReportCorrection, report.id)
     if not correction or correction.editor_id != user.id:
@@ -154,7 +156,7 @@ def commit(db, user, report, body, validate, current_template=None):
     if correction.state == "committed":
         if correction.commit_digest != fingerprint:
             raise HTTPException(409, "A correção já foi guardada com outros dados")
-        return report
+        return report, False
     # Ordinary closure/import lock the shared catalogue before charger rows.
     # Corrections can also change station identity: taking these in reverse order
     # lets a concurrent closure hold the catalogue while waiting for our charger.
@@ -212,4 +214,4 @@ def commit(db, user, report, body, validate, current_template=None):
     correction.committed = now()
     db.flush()
     db.expire_all()
-    return db.get(Report, report.id)
+    return db.get(Report, report.id), True

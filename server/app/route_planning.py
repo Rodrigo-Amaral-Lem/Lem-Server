@@ -77,12 +77,34 @@ def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
+def places_for_review(route, places):
+    """Track catalogue edits only while an unrecorded stop still uses the place."""
+    saved_points = route.plan.get("points", {})
+    reviewed = route.plan.get("basis", {}).get("locations", {})
+    pending = set()
+    locations = {}
+    for step in route.plan["steps"]:
+        pid = step.get("place")
+        if not pid:
+            continue
+        point = saved_points.get(step["id"])
+        if step["id"] not in route.history or pid not in reviewed or not point:
+            pending.add(pid)
+        elif pid not in locations or point["revision"] > locations[pid]["revision"]:
+            # A place can occur several times with different recorded addresses.
+            # Retain the newest reviewed snapshot until the route is reviewed again.
+            locations[pid] = {**point, "location_revision": reviewed[pid]}
+    locations.update((pid, places[pid]) for pid in pending)
+    return locations
+
+
 def order_signature(order, clock, route, places):
-    referenced = {step["place"] for step in route.plan["steps"] if step.get("place")}
-    locations = [(pid, places[pid]["address"], places[pid]["latitude"], places[pid]["longitude"])
-                 for pid in sorted(referenced)]
+    effective = places_for_review(route, places)
+    referenced = sorted(effective)
+    locations = [(pid, effective[pid]["address"], effective[pid]["latitude"], effective[pid]["longitude"])
+                 for pid in referenced]
     return digest([order.start, order.due, *clock, [i.target for i in order.items], locations,
-                   [(pid, places[pid].get("location_revision", places[pid]["revision"])) for pid in sorted(referenced)]])
+                   [(pid, effective[pid].get("location_revision", effective[pid]["revision"])) for pid in referenced]])
 
 
 def review_basis(order, clock, steps, places):
@@ -242,6 +264,26 @@ def points_for(db, plan, places, history, snapshots=None):
     return result
 
 
+def forecast_sequence(steps, history):
+    """Project pending travel from the most recent field record, keeping pending stops in plan order."""
+    if not history:
+        return steps
+    recorded = []
+    pending = []
+    for step in steps:
+        event = history.get(step["id"], {})
+        stamp = event.get("departed") or event.get("arrived")
+        if stamp:
+            recorded.append((datetime.fromisoformat(stamp), step))
+        elif step["kind"] != "start":
+            pending.append(step)
+    recorded.sort(key=lambda entry: entry[0])
+    # A missing departure record still has a display row. Once field events
+    # exist, that office is no longer the origin of the next pending trip.
+    start = [] if steps[0]["id"] in history else [steps[0]]
+    return start + [step for _, step in recorded] + pending
+
+
 def forecast(body, plan, points, history, instant, *, tomtom=False):
     departure = body.route.departure or f"{body.start}T{body.start_time}"
     cursor = local_instant(*departure.split("T"))
@@ -249,7 +291,7 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
     deadline = local_instant(body.due, body.due_time)
     if cursor < earliest and not history:
         raise HTTPException(422, "A partida é anterior ao início da ordem.")
-    rows = []
+    rows_by_id = {}
     previous = None
     totals = defaultdict(lambda: {"travel": 0, "work": 0, "visit": 0})
     crosses_midnight = False
@@ -265,7 +307,7 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
             if end > midnight:
                 crosses_midnight = True
             start = until
-    for step in plan["steps"]:
+    for step in forecast_sequence(plan["steps"], history):
         sid, kind = step["id"], step["kind"]
         point = points[sid]
         actual = history.get(sid, {})
@@ -309,11 +351,13 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
         if kind in ("item", "visit"):
             category = "work" if kind == "item" else "visit"
             add_duration(category, arrival, cursor)
-        rows.append(dict(id=sid, kind=kind, point=point, arrived=arrival.astimezone(LISBON).isoformat(),
-                         departed=cursor.astimezone(LISBON).isoformat(), seconds=seconds, delayed=delayed, actual=actual))
+        row = dict(id=sid, kind=kind, point=point, arrived=arrival.astimezone(LISBON).isoformat(),
+                   departed=cursor.astimezone(LISBON).isoformat(), seconds=seconds, delayed=delayed, actual=actual)
         previous = point
         if traffic_delay is not None:
-            rows[-1]["traffic_delay_seconds"] = traffic_delay
+            row["traffic_delay_seconds"] = traffic_delay
+        rows_by_id[sid] = row
+    rows = [rows_by_id[step["id"]] for step in plan["steps"]]
     result = {"rows": rows, "totals": totals, "crosses_midnight": crosses_midnight, "conflict": cursor >= deadline}
     result["traffic_provider"] = traffic_provider
     if traffic_provider == "tomtom":

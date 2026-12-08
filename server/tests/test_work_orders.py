@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,69 @@ def account(client, admin, name, role="tech"):
     response.raise_for_status()
     auth = client.post("/api/login", json={"email": email, "password": "TestAccount-123!"}).json()
     return response.json()["id"], {"Authorization": "Bearer " + auth["token"], "X-Lem-Work-Orders": "1"}
+
+
+@pytest.mark.parametrize("backend", ["setup", "postgres_setup"])
+def test_acknowledgement_during_reassignment(backend, request):
+    from sqlalchemy import event
+
+    client, admin, contract, app = request.getfixturevalue(backend)
+    original_id, original = account(client, admin, "turno-manha")
+    replacement_id, replacement = account(client, admin, "turno-tarde")
+    upload(client, admin, contract["id"], True, xlsx(("ÂNCORA-01", "LIGAÇÃO-02"))).raise_for_status()
+    candidate, next_candidate = client.get("/api/work-order-candidates", headers=admin).json()
+    oid = str(uuid4())
+    url = f"/api/work-orders/{oid}"
+    tomorrow = (work_orders.lisbon_now().date() + timedelta(days=1)).isoformat()
+    plan = dict(id=oid, revision=0, start=tomorrow, due=tomorrow,
+                technicians=[original_id], targets=[candidate["target"]])
+    client.put(url, headers=admin, json=plan).raise_for_status()
+    other_order_id = str(uuid4())
+    client.put(f"/api/work-orders/{other_order_id}", headers=admin, json={
+        **plan, "id": other_order_id, "targets": [next_candidate["target"]],
+    }).raise_for_status()
+    inbox = f"/api/work-order-notices/{uuid4()}"
+    assignment, other_assignment = client.get(inbox, headers=original).json()
+
+    # The phone has displayed the notice. Let dispatch change the shift just
+    # before the receipt reaches the database, as can happen on a slow link.
+    before_insert = Event()
+    resume = Event()
+
+    def wait_for_reassignment(conn, cursor, statement, params, context, many):
+        if statement.startswith("INSERT INTO work_order_notice_receipts"):
+            before_insert.set()
+            assert resume.wait(10)
+
+    with app.state.factory() as db:
+        engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", wait_for_reassignment)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            ack = pool.submit(client.put, f"{inbox}/{assignment['id']}", headers=original)
+            try:
+                assert before_insert.wait(10)
+                client.put(url, headers=admin, json={
+                    **plan, "revision": 1, "technicians": [replacement_id],
+                }).raise_for_status()
+            finally:
+                resume.set()
+            ack.result().raise_for_status()
+    finally:
+        event.remove(engine, "before_cursor_execute", wait_for_reassignment)
+
+    assert client.get(inbox, headers=original).json() == [other_assignment]
+    client.put(f"{inbox}/{other_assignment['id']}", headers=original).raise_for_status()
+    assert client.get(inbox, headers=original).json() == []
+    current, = client.get(inbox, headers=replacement).json()
+    receipt_url = f"{inbox}/{current['id']}"
+    client.put(receipt_url, headers=original).raise_for_status()
+    assert client.get(inbox, headers=replacement).json() == [current]
+    for _ in range(2):
+        client.put(receipt_url, headers=replacement).raise_for_status()
+    assert client.get(inbox, headers=replacement).json() == []
+    second_phone = f"/api/work-order-notices/{uuid4()}"
+    assert client.get(second_phone, headers=replacement).json() == [current]
 
 
 @pytest.mark.parametrize("backend", ["setup", "postgres_setup"])

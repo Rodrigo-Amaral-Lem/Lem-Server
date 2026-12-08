@@ -446,7 +446,11 @@ def create_app(url=None, bootstrap=True):
                            "external_id": charger.external_id, "details": charger.details,
                            "updated": charger.station.updated if charger.station is not None else None}}
                           if r.status == "closed" else {})
-        item = work_orders.bound_item(db, r.id)
+        if r.status == "closed":
+            # The completed item follows replacements, including corrections saved by older servers.
+            item = db.scalar(select(work_orders.WorkItem).where(work_orders.WorkItem.report_id == r.id))
+        else:
+            item = work_orders.bound_item(db, r.id)
         expired = db.get(work_orders.ExpiredVisitDraft, r.id) if not item and r.status == "draft" else None
         recovery = r.status == "draft" and (expired or (item and item.state != "pending"))
         return {
@@ -1467,8 +1471,9 @@ def create_app(url=None, bootstrap=True):
         corrections.desktop_admin(db, u)
         corrections.lock_report_users(db, rid)
         source = report_access(db, u, rid)
-        report = corrections.begin(db, u, source, body.id, body.base_revision, TEMPLATE)
-        audit(db, u, "report.correction.begin", report.id)
+        report, created = corrections.begin(db, u, source, body.id, body.base_revision, TEMPLATE)
+        if created:
+            audit(db, u, "report.correction.begin", report.id)
         result = report_json(db, report)
         db.commit()
         return result
@@ -1479,11 +1484,12 @@ def create_app(url=None, bootstrap=True):
         corrections.lock_report_users(db, rid)
         lock_catalogue(db)
         report = report_access(db, u, rid)
-        report = corrections.commit(db, u, report, body, validate_report_payload, TEMPLATE)
-        correction = db.get(ReportCorrection, report.id)
-        db.execute(update(work_orders.WorkItem).where(work_orders.WorkItem.report_id == correction.source_id)
-                   .values(report_id=report.id))
-        audit(db, u, "report.correction.commit", report.id)
+        report, accepted = corrections.commit(db, u, report, body, validate_report_payload, TEMPLATE)
+        if accepted:
+            correction = db.get(ReportCorrection, report.id)
+            db.execute(update(work_orders.WorkItem).where(work_orders.WorkItem.report_id == correction.source_id)
+                       .values(report_id=report.id))
+            audit(db, u, "report.correction.commit", report.id)
         result = report_json(db, report)
         db.commit()
         return result
