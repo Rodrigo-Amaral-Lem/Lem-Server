@@ -47,6 +47,7 @@ from .models import (
     Photo,
     ImportProfile,
     ImportBatch,
+    StationImportBatch,
     Audit,
     now,
 )
@@ -1031,7 +1032,7 @@ def create_app(url=None, bootstrap=True):
     def import_preview(result):
         return {"count": result["count"], "errors": result["errors"],
                 "sample": result["records"][:10], "records": result["records"],
-                "profile": result.get("profile")}
+                "profile": result.get("profile"), "operation_id": uid()}
 
     def import_records(result):
         if result["errors"]:
@@ -1042,22 +1043,36 @@ def create_app(url=None, bootstrap=True):
 
     @app.post("/api/stations/import")
     def import_stations(file: UploadFile = File(), mapping: str = Form(), commit: bool = Form(False),
+                        operation_id: uuid.UUID | None = Form(None),
                         u=Depends(station_admin), db=Depends(db_dep)):
         data = file_bytes(file)
-        result = parse(data, import_mapping(mapping), contract_notes=False)
+        config = import_mapping(mapping)
+        result = parse(data, config, contract_notes=False)
         if not commit:
             return import_preview(result)
         records = import_records(result)
         if not records:
             raise HTTPException(422, "O Excel não contém IDs de PCVEs")
+        digest = hashlib.sha256(data).hexdigest()
         lock_catalogue(db)
+        # A retry may arrive after another administrator's successful import.
+        # Check the durable receipt under the same lock that protects station changes.
+        if operation_id:
+            prior = db.get(StationImportBatch, str(operation_id))
+            if prior:
+                if prior.digest != digest or prior.mapping != config:
+                    raise HTTPException(409, "A confirmação pertence a outra importação. Repita a pré-visualização.")
+                return prior.result
         existing = stations_for_import(db, records)
         updated = len(existing)
         for record in records:
             get_or_create_station(db, record["external_id"], record["details"], existing)
-        audit(db, u, "stations.import", hashlib.sha256(data).hexdigest())
+        outcome = {"created": len(records) - updated, "updated": updated}
+        if operation_id:
+            db.add(StationImportBatch(id=str(operation_id), mapping=config, digest=digest, result=outcome))
+        audit(db, u, "stations.import", digest)
         db.commit()
-        return {"created": len(records) - updated, "updated": updated}
+        return outcome
 
     # A contract import writes canonical station data and its memberships in
     # one transaction. Its counters still refer to memberships for older apps.
@@ -1088,9 +1103,7 @@ def create_app(url=None, bootstrap=True):
         # shared lock). Only the database commit phase serializes writers.
         if not commit:
             accessible(db, u, cid)
-            preview = import_preview(result)
-            preview["operation_id"] = uid()
-            return preview
+            return import_preview(result)
         records = import_records(result)
         lock_catalogue(db)
         contract = accessible(db, u, cid, write=True)

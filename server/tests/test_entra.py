@@ -107,9 +107,11 @@ def pilot(tmp_path, monkeypatch, request):
     charger = old.get(f"/api/contracts/{cid}/chargers", headers=admin).json()[0]["id"]
     rid = str(uuid4())
     body = {"charger_id": charger, "base_revision": 0, "checklist_version": TEMPLATE["version"],
-            "status": "draft", "payload": {"answers": answers()}}
+            "status": "draft", "payload": {"answers": answers(), "started": "2026-07-14T23:05:00Z"}}
     assert old.put(f"/api/reports/{rid}", headers=admin, json=body).status_code == 200
     add_signature(old, admin, rid, body["payload"])
+    body["payload"]["signatures"]["FIN.02"]["signed_at"] = "2026-07-14T23:29:00Z"
+    body["payload"]["finished"] = "2026-07-14T23:30:00Z"
     body.update(base_revision=1, status="closed")
     assert old.put(f"/api/reports/{rid}", headers=admin, json=body).status_code == 200
     old_login.update(contract=cid, report=rid)
@@ -268,7 +270,7 @@ def test_signature_scope_and_client_boundaries(pilot):
     rid = old["report"]
     assert c.get(f"/client/reports/{rid}/pdf").status_code == 404
     cli("entra", "publish", rid)
-    assert rid in c.get("/client").text
+    assert f"Relatório de 2026-07-15 · {rid}" in c.get("/client").text
     downloaded = c.get(f"/client/reports/{rid}/pdf")
     assert downloaded.status_code == 200 and downloaded.content.startswith(b"%PDF")
     cli("entra", "revoke-contract", guest["user"], allowed)

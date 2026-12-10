@@ -161,7 +161,7 @@ def accept_closure(db, charger, report_id, actor, timestamp):
         preserve_drafts(db, item)
         item.state, item.report_id = "closed", report_id
         item.resolved_by, item.resolved_at = actor.id, timestamp
-        routing.freeze_result(db, item)
+        routing.freeze_result(db, order, item)
         order.revision += 1
         finish_if_ready(db, order, timestamp)
 
@@ -179,7 +179,7 @@ def expire_intervention_items(db, target, actor_id, timestamp):
         item.state = "invalid"
         item.note = "Pedido de intervenção eliminado definitivamente."
         item.resolved_by, item.resolved_at = actor_id, timestamp
-        routing.freeze_result(db, item)
+        routing.freeze_result(db, order, item)
         order.revision += 1
         notice(db, order, order.followers, "invalid", f"{item.external_id}: {item.note}")
         finish_if_ready(db, order, timestamp)
@@ -443,6 +443,7 @@ def register(app, db_dep, user_dep, admin, audit):
             route.plan = {**route_data, "basis": basis}
             route.reviewed = routing.order_signature(order, clock, route, places)
         elif route and schedule_changed:
+            routing.sync_work_steps(db, order, route)
             route.reviewed = ""
         removed = previous - set(techs)
         db.execute(delete(WorkAssignee).where(WorkAssignee.order_id == order.id, WorkAssignee.user_id.in_(removed)))
@@ -469,6 +470,10 @@ def register(app, db_dep, user_dep, admin, audit):
         if order.revision != body.revision or order.completed or has_started(order, lisbon_now().date().isoformat()):
             raise HTTPException(409, "Só pode cancelar uma ordem futura. Atualize a ordem.")
         timestamp = now()
+        route = db.get(routing.WorkRoute, order.id)
+        if route and not route.closed:
+            # Preserve the effective itinerary while the pending visits are still visible.
+            route.plan = routing.archive_plan(db, order, route, routing.latest_places(db))
         for item in order.items:
             # An early independent result keeps its report ID and history, but
             # no visit in a cancelled order should grant crew access to it.
@@ -528,7 +533,7 @@ def register(app, db_dep, user_dep, admin, audit):
             raise HTTPException(409, "O ID está indisponível. Atualize a ordem.")
         preserve_drafts(db, item)
         item.state, item.note, item.resolved_by, item.resolved_at = "invalid", note, u.id, now()
-        routing.freeze_result(db, item)
+        routing.freeze_result(db, order, item)
         order.revision += 1
         notice(db, order, order.followers, "invalid", f"{item.external_id}: tarefa marcada como inválida.")
         finish_if_ready(db, order, item.resolved_at)

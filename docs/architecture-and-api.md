@@ -258,7 +258,7 @@ Assigned technicians record arrivals and departures through `PUT .../route/event
 
 ### Checklist v10 migration and compatibility
 
-App/API 0.16.0 use checklist v10 and enforce a minimum client of 0.15.3 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
+App/API 0.17.0 use checklist v10 and enforce a minimum client of 0.15.3 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
 Sync can request `include_stored_payload=true` on a report GET. If the visible form has been
 projected, `stored_payload` provides the original answer snapshot for a lost evidence acknowledgement.
 Independent photo uploads also persist that migration before validating the projected checkpoint.
@@ -325,4 +325,8 @@ Include `work_item_id` on the first and subsequent PUTs from an order. The serve
 
 Recovery drafts include `work_item_recovery: true` in report and membership summaries. The owner picker and transfer endpoint evaluate the exact report grant. A scoped technician can receive a recovery draft from their original assigned visit. An independent full grant also gives access. Transfers leave the recovery draft read-only and bound to that same visit.
 
-A contract Excel preview returns an `operation_id`. Send the same ID, workbook and mapping on every retry of its commit. The receipt returns the previous result and preserves intervening note edits. A fresh preview starts an independent import. Both import paths report invalid connector cells during preview and reject the batch at commit. For contract export, authorized users can include legacy detached memberships within their existing report scope. IDs with a 14-day recovery marker stay hidden even with `GET /api/contracts/{id}/chargers?include_detached=true`.
+Both the global station catalogue and contract Excel previews return an `operation_id`. Send that ID, the same workbook and the same mapping when confirming or retrying. The server writes the receipt and changes in one transaction. If a confirmation response is lost, a retry returns the original counters and preserves subsequent station and contract-note edits. Reusing an ID with a different workbook or mapping returns HTTP 409. A fresh preview starts a separate import, even for an identical workbook.
+
+Older clients can still confirm without an operation ID. Each such request can apply the import again. Update the server before distributing a client that requires an operation ID for global imports. Both import paths report invalid connector cells during preview and reject the batch at commit.
+
+For contract export, authorized users can include legacy detached memberships within their existing report scope. IDs with a 14-day recovery marker stay hidden even with `GET /api/contracts/{id}/chargers?include_detached=true`.

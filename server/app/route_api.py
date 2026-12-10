@@ -217,8 +217,7 @@ def register(app, db_dep, user_dep, admin, audit, order_for):
         route.history = {**route.history, body.step: {**past, "point": point, body.event: stamp, body.event + "_by": u.id}}
         if kind == "end":
             route.closed = stamp
-            snapshots = rp.points_for(db, route.plan, places, route.history, route.plan["points"])
-            route.plan = {**route.plan, "points": snapshots}
+            route.plan = rp.archive_plan(db, order, route, places)
         order.revision += 1
         audit(db, u, "work-route." + body.event, order.id)
         db.commit()

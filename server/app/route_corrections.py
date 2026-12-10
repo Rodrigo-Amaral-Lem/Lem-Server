@@ -145,8 +145,7 @@ def apply(db, order, route, body, actor, audit):
     route.history = updated
     if step["kind"] == "end":
         if after and not route.closed:
-            points = rp.points_for(db, route.plan, rp.latest_places(db), updated, route.plan["points"])
-            route.plan = {**route.plan, "points": points}
+            route.plan = rp.archive_plan(db, order, route, rp.latest_places(db))
         route.closed = after
     audit(db, actor, "work-route.correct-" + event, order.id)
     db.commit()

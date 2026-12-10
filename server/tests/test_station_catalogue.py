@@ -28,16 +28,68 @@ def excel(*rows):
     return output.getvalue()
 
 
-def station_import(client, headers, data, *, commit=False, mapping=MAPPING):
+def station_import(client, headers, data, *, commit=False, mapping=MAPPING, operation_id=None):
+    fields = {"mapping": json.dumps(mapping), "commit": str(commit).lower()}
+    if operation_id is not None:
+        fields["operation_id"] = operation_id
     return client.post("/api/stations/import", headers=headers,
                        files={"file": ("stations.xlsx", data)},
-                       data={"mapping": json.dumps(mapping), "commit": str(commit).lower()})
+                       data=fields)
 
 
 def read(client, headers):
     response = client.get("/api/stations", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_catalogue_receipt_preserves_newer_import_on_retry(setup):
+    client, admin, _, _ = setup
+    desktop = {**admin, "X-Lem-Client-Platform": "windows"}
+    original = excel(("ÂNCORA-SUL-ç09", "Modelo anterior / Old"))
+    newer = excel(("ÂNCORA-SUL-ç09", "Estação João / New"))
+    operation = station_import(client, desktop, original).json()["operation_id"]
+    first = station_import(client, desktop, original, commit=True, operation_id=operation)
+    assert first.json() == {"created": 1, "updated": 0}
+    another = station_import(client, desktop, newer).json()["operation_id"]
+    station_import(client, desktop, newer, commit=True, operation_id=another).raise_for_status()
+    before_retry = read(client, desktop)
+
+    retry = station_import(client, desktop, original, commit=True, operation_id=operation)
+    assert retry.json() == first.json()
+    assert station_import(client, desktop, newer, commit=True, operation_id=operation).status_code == 409
+    changed_mapping = {**MAPPING, "columns": {"external_id": "Identificador"}}
+    assert station_import(client, desktop, original, commit=True,
+                          mapping=changed_mapping, operation_id=operation).status_code == 409
+    assert read(client, desktop) == before_retry
+    assert before_retry[0]["details"]["model"] == "Estação João / New"
+
+    # A new preview of identical bytes deliberately starts a new operation.
+    fresh = station_import(client, desktop, original).json()["operation_id"]
+    assert fresh not in (operation, another)
+    assert station_import(client, desktop, original, commit=True, operation_id=fresh).json() == {
+        "created": 0, "updated": 1}
+    assert read(client, desktop)[0]["details"]["model"] == "Modelo anterior / Old"
+
+
+def test_concurrent_catalogue_confirmations_share_one_result(setup):
+    client, admin, _, _ = setup
+    desktop = {**admin, "X-Lem-Client-Platform": "linux"}
+    data = excel(("00012", "Estações Âncora / Charging"))
+    operation = station_import(client, desktop, data).json()["operation_id"]
+    ready = Barrier(2)
+
+    def confirm():
+        ready.wait(timeout=10)
+        response = station_import(client, desktop, data, commit=True, operation_id=operation)
+        response.raise_for_status()
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = [pool.submit(confirm) for _ in range(2)]
+        assert [reply.result() for reply in replies] == [{"created": 1, "updated": 0}] * 2
+    station, = read(client, desktop)
+    assert station["external_id"] == "00012"
 
 
 def test_excel_error_cells_block_catalogue_and_contract_imports(setup):
@@ -66,12 +118,15 @@ def test_workbook_reimport_preserves_station_on_bad_formulas_or_coordinates(setu
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = "Estações"
-    sheet.append(["ID", "Modelo", "Latitude", "Longitude"])
-    sheet.append([12, "Estações Âncora / Charging", "40,2", -0.00001])
+    sheet.append(["ID", "Modelo", "Latitude", "Longitude", "Série", "CPE"])
+    sheet.append([12, "Estações Âncora / Charging", "40,2", -0.00001, 45, 37])
     sheet["A2"].number_format = "00000"
+    sheet["E2"].number_format = "000000"
+    sheet["F2"].number_format = "0000000"
     sheet.append(["SUL", "South", -90, "180"])
     mapping = {"sheet": sheet.title, "columns": {
         "external_id": "ID", "model": "Modelo", "latitude": "Latitude", "longitude": "Longitude",
+        "serial": "Série", "cpe": "CPE",
     }}
 
     def send(commit):
@@ -80,6 +135,11 @@ def test_workbook_reimport_preserves_station_on_bad_formulas_or_coordinates(setu
         return client.post(url, headers=desktop, files={"file": ("estações.xlsx", data.getvalue())},
                            data={"mapping": json.dumps(mapping), "commit": str(commit).lower()})
 
+    preview = send(False).json()["records"][0]
+    source = preview["details"]["source"]
+    assert source["ID"] == preview["external_id"] == "00012"
+    assert source["Série"] == preview["details"]["serial"] == "000045"
+    assert source["CPE"] == preview["details"]["cpe"] == "0000037"
     send(True).raise_for_status()
     before = read(client, desktop)
     north = next(row for row in before if row["external_id"] == "00012")

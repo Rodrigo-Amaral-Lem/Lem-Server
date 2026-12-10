@@ -135,11 +135,13 @@ def changes_since_review(before, after, places):
     return changes or ["A ordem foi alterada e reposta desde a última revisão."]
 
 
-def reconcile(plan, items, history):
+def reconcile(plan, items, history, *, resolving=None):
     """Anchor optional stops to the next surviving ID when the dispatcher edits the order."""
     steps = plan["steps"]
     previous_items = {s["id"]: s for s in steps if s["kind"] == "item"}
-    sequence = [i.target for i in items if i.state == "pending" or i.target in previous_items]
+    # A newly resolved visit was pending immediately before this transaction.
+    # Older results may predate the route and must not become stops on it.
+    sequence = [i.target for i in items if i.state == "pending" or i.target == resolving or i.target in previous_items]
     if sequence == [s["id"] for s in steps if s["kind"] == "item"]:
         return {"departure": plan["departure"], "steps": steps}
     # A dispatcher can reorder the work still to do. Occurrences already recorded
@@ -400,10 +402,49 @@ def require_preview(db, token, owner, fingerprint):
         raise HTTPException(409, "O plano ou um local mudou. Recalcule antes de guardar.")
 
 
-def freeze_result(db, item):
-    route = db.get(WorkRoute, item.order_id)
-    if not route or item.target in route.history or item.target not in route.plan["points"]:
+def unavailable_station_point(item):
+    # An old order can outlive a purged membership without ever having saved
+    # a route snapshot for it. Preserve its identity without inventing a location.
+    return {
+        "id": item.station_id or item.target, "name": item.external_id, "address": "",
+        "latitude": None, "longitude": None,
+    }
+
+
+def sync_work_steps(db, order, route, *, resolving=None):
+    plan = reconcile(route.plan, order.items, route.history, resolving=resolving)
+    if plan["steps"] == route.plan["steps"]:
         return
-    point = route.plan["points"][item.target]
+    # Optional stops keep their previously reviewed snapshots. Only work items
+    # can be introduced by editing the order instead of editing the route.
+    stops = {step["id"] for step in plan["steps"]}
+    points = {key: value for key, value in route.plan["points"].items() if key in stops}
+    missing = stops - points.keys()
+    if missing:
+        for charger in db.scalars(select(Charger).where(Charger.id.in_(missing))):
+            points[charger.id] = station_point(charger)
+        for item in order.items:
+            if item.target in missing and item.target not in points:
+                recorded = route.history.get(item.target, {}).get("point")
+                points[item.target] = recorded or unavailable_station_point(item)
+    route.plan = {**route.plan, **plan, "points": points}
+
+
+def archive_plan(db, order, route, places):
+    sync_work_steps(db, order, route)
+    points = points_for(db, route.plan, places, route.history, route.plan["points"])
+    return {**route.plan, "points": points}
+
+
+def freeze_result(db, order, item):
+    route = db.get(WorkRoute, item.order_id)
+    if not route or route.closed or item.target in route.history:
+        return
+    sync_work_steps(db, order, route, resolving=item.target)
+    charger = db.get(Charger, item.target)
+    if charger:
+        point = station_point(charger)
+    else:
+        point = route.plan["points"].get(item.target) or unavailable_station_point(item)
     route.history = {**route.history, item.target: {"point": point, "departed": item.resolved_at,
                                                   "state": item.state, "by": item.resolved_by}}

@@ -320,6 +320,77 @@ def test_shared_place_invalidation_is_independent_and_survives_provider_failure(
     assert "PT-A" in " ".join(removed["changes"])
     assert [step["id"] for step in removed["plan"]["steps"] if step["kind"] == "item"] == [targets[3]]
 
+    # Cancellation can precede the administrator's next route review.
+    changed = client.put(first, headers=admin, json={**removed["order"], "targets": [targets[0], targets[3]]})
+    changed.raise_for_status()
+    client.put(first + "/cancel", headers=admin, json={"revision": changed.json()["revision"]}).raise_for_status()
+    archived = client.get(first + "/route", headers=admin).json()
+    assert archived["closed"] and not archived["needs_review"]
+    assert [row["id"] for row in archived["rows"] if row["kind"] == "item"] == [targets[0], targets[3]]
+
+
+def test_result_before_route_review_freezes_current_visit_and_location(setup):
+    client, admin, contract, app = setup
+    member, field = account(client, admin, "turno")
+    upload(client, admin, contract["id"], True, xlsx(("LIS-A", "LIS-B", "LIS-C"))).raise_for_status()
+    removed, replacement, retained = [row["target"] for row in
+                                      client.get("/api/work-order-candidates", headers=admin).json()]
+    with app.state.factory.begin() as db:
+        for target in (removed, replacement, retained):
+            charger = db.get(Charger, target)
+            charger.details = {**charger.details, "latitude": 39, "longitude": -8, "address": "Entrada antiga"}
+
+    office, oid = str(uuid4()), str(uuid4())
+    client.put("/api/route-places/" + office, headers=admin, json={
+        "revision": 0, "kind": "office", "name": "Sede", "address": "Rua da Estação",
+        "latitude": 39, "longitude": -8}).raise_for_status()
+    url = "/api/work-orders/" + oid
+    today = datetime.now(rp.LISBON).date()
+    order = {"id": oid, "revision": 0, "start": str(today), "due": str(today + timedelta(days=1)),
+             "technicians": [member], "targets": [removed, retained]}
+    route = {"steps": [{"kind": "start", "id": "start", "place": office},
+                       {"kind": "item", "id": removed}, {"kind": "item", "id": retained},
+                       {"kind": "end", "id": "end", "place": office}]}
+    preview = client.post(url + "/route/preview", headers=admin, json={**order, "route": route})
+    preview.raise_for_status()
+    saved = client.put(url, headers=admin, json={**order, "route": route, "preview": preview.json()["preview"]})
+    saved.raise_for_status()
+    client.put(url, headers=admin, json={**order, "revision": saved.json()["revision"],
+                                        "targets": [replacement, retained]}).raise_for_status()
+
+    def view():
+        response = client.get(url + "/route", headers=field)
+        response.raise_for_status()
+        return response.json()
+
+    def change_address(address):
+        windows = {**admin, "X-Lem-Client-Platform": "windows"}
+        stations = client.get("/api/stations", headers=windows).json()
+        station = next(row for row in stations if row["external_id"] == "LIS-C")
+        client.patch("/api/stations/" + station["id"], headers=windows, json={
+            "base_updated": station["updated"], "fields": {"address": address}}).raise_for_status()
+
+    revised_address = "Portão Âncora / New entrance"
+    change_address(revised_address)
+    displayed = view()
+    assert displayed["needs_review"] and displayed["points"][retained]["address"] == revised_address
+    for target in (replacement, retained):
+        current, = client.get("/api/work-orders", headers=field).json()["orders"]
+        visit = next(item for item in current["items"] if item["target"] == target)
+        client.put(f"{url}/items/{visit['id']}/invalid", headers=field, json={
+            "revision": current["revision"], "note": "Sem acesso / locked gate"}).raise_for_status()
+        assert view()["history"][target]["state"] == "invalid"
+
+    change_address("Mudança após a visita")
+    final = view()
+    assert final["completed"] and final["points"][retained]["address"] == revised_address
+    client.put(url + "/route/event", headers=field, json={
+        "revision": final["revision"], "signature": final["signature"],
+        "step": "end", "event": "arrived"}).raise_for_status()
+    archived = view()
+    assert archived["closed"] and archived["points"][retained]["address"] == revised_address
+    assert [row["id"] for row in archived["rows"] if row["kind"] == "item"] == [replacement, retained]
+
 
 def test_reorder_only_changes_pending_ids_after_recorded_occurrences():
     from types import SimpleNamespace

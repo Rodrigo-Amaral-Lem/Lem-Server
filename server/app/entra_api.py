@@ -12,6 +12,7 @@ from threading import Lock
 from time import monotonic
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -32,6 +33,19 @@ from .saml_identity import ACS, METADATA, saml_settings, validated_identity
 LOGIN = "/auth/saml/login"
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'self'"}
+
+
+def report_day(finished):
+    if not finished:
+        return ""
+    try:
+        instant = datetime.fromisoformat(finished.replace("Z", "+00:00"))
+        if instant.tzinfo is not None:
+            return instant.astimezone(ZoneInfo("Europe/Lisbon")).date().isoformat()
+    except (ValueError, OverflowError):
+        pass
+    # Keep the recorded date for legacy values without a usable timezone.
+    return finished[:10]
 
 
 class OneUse:
@@ -267,7 +281,7 @@ def register(app, scope, db_dep, admin, audit, pdf, export_admission):
         reports = {}
         for rid, finished, cid in db.execute(publications_for(user)):
             reports.setdefault(cid, []).append(
-                f'<li><a href="/client/reports/{UUID(rid)}/pdf">Relatório de {escape((finished or "")[:10])} · {escape(rid)}</a></li>')
+                f'<li><a href="/client/reports/{UUID(rid)}/pdf">Relatório de {escape(report_day(finished))} · {escape(rid)}</a></li>')
         for contract in db.scalars(select(Contract).where(Contract.id.in_(contracts_for(user))).order_by(Contract.name)):
             lines.extend([f"<h2>{escape(contract.name)}</h2>", "<ul>", *reports.get(contract.id, []), "</ul>"])
         if len(lines) == 1:

@@ -528,6 +528,15 @@ class ImportBatch(Base):
     created: Mapped[str] = mapped_column(String(50), default=now)
 
 
+class StationImportBatch(Base):
+    """Receipt for an import into the catalogue shared by all contracts."""
+    __tablename__ = "station_imports"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    mapping: Mapped[dict] = mapped_column(JSON)
+    digest: Mapped[str] = mapped_column(String(64))
+    result: Mapped[dict] = mapped_column(JSON)
+
+
 # Last committed mapping per company; source layouts also have versioned built-in profiles.
 class ImportProfile(Base):
     __tablename__ = "import_profiles"
