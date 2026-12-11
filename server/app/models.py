@@ -383,7 +383,7 @@ class RemovedRouteHistory(Base):
 
 
 class RoutePreview(Base):
-    """Short-lived proof of a server calculation, without storing Google estimates."""
+    """Short-lived proof of a server calculation, without storing travel estimates."""
     __tablename__ = "route_previews"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     owner: Mapped[str] = mapped_column(String(36), index=True)

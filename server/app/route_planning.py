@@ -3,14 +3,9 @@
 import hashlib
 import json
 import math
-import os
-import re
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal
 from typing import Annotated, Literal
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -19,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 
 from .models import (Charger, RoutePlaceRevision, RoutePreview, WorkOrderHours, WorkRoute, now)
-from . import tomtom_dev
+from . import tomtom
 
 LISBON = ZoneInfo("Europe/Lisbon")
 Clock = Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
@@ -200,27 +195,6 @@ def local_instant(day, clock):
     return instant
 
 
-def google_duration(origin, destination, departure):
-    key = os.getenv("LEM_GOOGLE_ROUTES_KEY")
-    if not key:
-        raise HTTPException(503, "Configure a chave Google Routes no servidor para calcular esta viagem.")
-    def waypoint(coords):
-        return {"location": {"latLng": {"latitude": coords[0], "longitude": coords[1]}}}
-    payload = {"origin": waypoint(origin), "destination": waypoint(destination), "travelMode": "DRIVE",
-               "routingPreference": "TRAFFIC_AWARE", "departureTime": departure.isoformat()}
-    req = Request("https://routes.googleapis.com/directions/v2:computeRoutes", json.dumps(payload).encode(),
-                  headers={"Content-Type": "application/json", "X-Goog-Api-Key": key,
-                           "X-Goog-FieldMask": "routes.duration"}, method="POST")
-    try:
-        with urlopen(req, timeout=8) as response:
-            duration = json.load(response)["routes"][0]["duration"]
-        if not re.fullmatch(r"\d+(?:\.\d{1,9})?s", duration):
-            raise ValueError("Invalid duration")
-        return Decimal(duration[:-1])
-    except (HTTPError, URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
-        raise HTTPException(503, "Google Maps não devolveu a estimativa. Verifique a ligação, a chave e a quota e tente novamente.") from exc
-
-
 def validate_steps(plan, wanted, history, previous):
     steps = plan["steps"]
     ids = [s["id"] for s in steps]
@@ -286,7 +260,7 @@ def forecast_sequence(steps, history):
     return start + [step for _, step in recorded] + pending
 
 
-def forecast(body, plan, points, history, instant, *, tomtom=False):
+def forecast(body, plan, points, history, instant):
     departure = body.route.departure or f"{body.start}T{body.start_time}"
     cursor = local_instant(*departure.split("T"))
     earliest = local_instant(body.start, body.start_time)
@@ -331,12 +305,8 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
                     when = max(cursor, instant + timedelta(seconds=5))
                     delayed = delayed or when > cursor
                     try:
-                        if tomtom:
-                            estimate, traffic_delay = tomtom_dev.travel_time(origin, dest, when)
-                            traffic_provider = "tomtom"
-                        else:
-                            estimate = google_duration(origin, dest, when)
-                            traffic_provider = "google"
+                        estimate, traffic_delay = tomtom.travel_time(origin, dest, when)
+                        traffic_provider = "tomtom"
                     except HTTPException as error:
                         raise HTTPException(error.status_code, f"{previous['name']} → {point['name']}: {error.detail}") from error
                     seconds = math.ceil(estimate) if estimate >= 120 else 0
@@ -363,7 +333,7 @@ def forecast(body, plan, points, history, instant, *, tomtom=False):
     result = {"rows": rows, "totals": totals, "crosses_midnight": crosses_midnight, "conflict": cursor >= deadline}
     result["traffic_provider"] = traffic_provider
     if traffic_provider == "tomtom":
-        result["attribution"] = tomtom_dev.attribution()
+        result["attribution"] = tomtom.attribution()
     return result
 
 

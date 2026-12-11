@@ -25,13 +25,13 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://lem:${POSTGRES_PASSWORD:?}@db:5432/lem
       LEM_AUTH_MODE: entra
-      LEM_GOOGLE_ROUTES_KEY: ${LEM_GOOGLE_ROUTES_KEY:-}
+      LEM_TOMTOM_KEY: ${LEM_TOMTOM_KEY:-}
       LEM_PUBLIC_ORIGIN: ${LEM_PUBLIC_ORIGIN:?}
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?}
       ENTRA_FEDERATION_METADATA_URL: ${ENTRA_FEDERATION_METADATA_URL:?}
       LEM_GRAPH_CREDENTIAL: /run/secrets/graph
-      LEM_MIN_CLIENT_VERSION: 0.15.3
-      LEM_LATEST_CLIENT_VERSION: 0.17.0
+      LEM_MIN_CLIENT_VERSION: 0.16.1
+      LEM_LATEST_CLIENT_VERSION: 0.18.0
     secrets: [graph]
     expose: ['8000']
   proxy:

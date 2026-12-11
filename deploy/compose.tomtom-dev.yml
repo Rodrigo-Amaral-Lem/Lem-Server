@@ -2,7 +2,7 @@
 services:
   api:
     environment:
-      LEM_TOMTOM_EVALUATION_KEY_FILE: /run/secrets/tomtom_evaluation
+      LEM_TOMTOM_KEY_FILE: /run/secrets/tomtom_evaluation
     secrets:
       - tomtom_evaluation
 secrets:

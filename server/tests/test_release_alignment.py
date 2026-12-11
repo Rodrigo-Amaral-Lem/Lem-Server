@@ -21,7 +21,7 @@ def test_app_and_server_release_are_aligned(monkeypatch):
     assert 'setApplicationVersion(LEM_VERSION_NAME)' in (app_root / "app/src/main.cpp").read_text()
     assert 'set(LEM_VERSION_NAME "${PROJECT_VERSION}")' in cmake
     assert 'QT_ANDROID_VERSION_NAME "${LEM_VERSION_NAME}"' in cmake
-    assert 'set(LEM_VERSION_CODE 213 CACHE' in cmake
+    assert 'set(LEM_VERSION_CODE 214 CACHE' in cmake
     assert 'QT_ANDROID_VERSION_CODE ${LEM_VERSION_CODE}' in cmake
     for name in [".env.example", "install-ubuntu.sh"]:
         assert f"LEM_LATEST_CLIENT_VERSION={version}" in (root / "deploy" / name).read_text()
@@ -35,7 +35,7 @@ def test_app_and_server_release_are_aligned(monkeypatch):
     assert result["compatible"] and not result["update_available"]
 
 
-def test_entra_release_requires_the_trip_mode_rules(monkeypatch):
+def test_entra_release_requires_tomtom_attribution_support(monkeypatch):
     for variable in ("LEM_MIN_CLIENT_VERSION", "LEM_LATEST_CLIENT_VERSION"):
         monkeypatch.delenv(variable, raising=False)
     policy = ClientPolicy("entra")
@@ -43,9 +43,9 @@ def test_entra_release_requires_the_trip_mode_rules(monkeypatch):
     assert policy.minimum == MINIMUM_CLIENT
     assert f"LEM_MIN_CLIENT_VERSION: {policy.minimum}\n" in compose
     assert f"LEM_LATEST_CLIENT_VERSION: {VERSION}\n" in compose
-    for prior in ("0.12.1", "0.15.0", "0.15.1", "0.15.2"):
+    for prior in ("0.12.1", "0.15.0", "0.15.1", "0.15.2", "0.15.3", "0.16.0"):
         assert not policy.evaluate(prior)["compatible"]
-    supported = policy.evaluate("0.15.3")
+    supported = policy.evaluate("0.16.1")
     assert supported["compatible"] and supported["update_available"]
     current = policy.evaluate(VERSION)
     assert current["compatible"] and not current["update_available"]

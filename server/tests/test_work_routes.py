@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -9,6 +8,11 @@ from app.models import Charger
 from test_postgres_branding import postgres_setup
 from test_work_orders import account
 from test_workflow import setup, upload, xlsx
+
+
+@pytest.fixture(autouse=True)
+def mock_attribution(monkeypatch):
+    monkeypatch.setattr(rp.tomtom, "attribution", lambda: "TomTom")
 
 
 @pytest.mark.parametrize("backend", ["setup", "postgres_setup"])
@@ -44,8 +48,8 @@ def test_route_lifecycle_and_location_history(backend, request, monkeypatch):
     calls = []
     def duration(origin, dest, departure):
         calls.append((origin, dest, departure))
-        return Decimal("120")
-    monkeypatch.setattr(rp, "google_duration", duration)
+        return 120, 0
+    monkeypatch.setattr(rp.tomtom, "travel_time", duration)
     def preview():
         response = client.post(url + "/route/preview", headers=admin, json={**body, "route":route})
         response.raise_for_status()
@@ -234,7 +238,7 @@ def test_correction_in_lisbon_clock_change():
     assert corrected_instant("2024-10-27T01:15+00:00") == "2024-10-27T01:15:00+00:00"
 
 
-@pytest.mark.parametrize("seconds,expected", [("119.999",0),("120",120)])
+@pytest.mark.parametrize("seconds,expected", [(119,0),(120,120)])
 def test_two_minute_limit_and_local_midnight(monkeypatch, seconds, expected):
     ids = [str(uuid4()) for _ in range(2)]
     route = rp.Itinerary(steps=[rp.Step(kind="start",id="start",place=ids[0]),
@@ -242,9 +246,9 @@ def test_two_minute_limit_and_local_midnight(monkeypatch, seconds, expected):
     request = rp.ForecastRequest(revision=0,start="2030-07-01",due="2030-07-02",
         start_time="23:58",due_time="00:00",targets=[uuid4()],route=route)
     points = {"start":{"name":"Sede","latitude":40,"longitude":-8}, "end":{"name":"Hotel","latitude":41,"longitude":-8}}
-    monkeypatch.setattr(rp,"google_duration",lambda *args: Decimal(seconds))
+    monkeypatch.setattr(rp.tomtom, "travel_time",lambda *args: (seconds, 0))
     result = rp.forecast(request, route.model_dump(mode="json"),points,{},datetime(2030,7,1,tzinfo=timezone.utc))
-    assert result["traffic_provider"] == "google"
+    assert result["traffic_provider"] == "tomtom"
     assert result["rows"][-1]["seconds"] == expected
     assert result["conflict"] == bool(expected)
 
@@ -271,7 +275,7 @@ def test_shared_place_invalidation_is_independent_and_survives_provider_failure(
     location(shared, 0, "Estação Norte")
     location(other, 0, "Estação Sul")
     tomorrow = datetime.now(rp.LISBON).date() + timedelta(days=1)
-    monkeypatch.setattr(rp, "google_duration", lambda *args: Decimal("300"))
+    monkeypatch.setattr(rp.tomtom, "travel_time", lambda *args: (300, 0))
     orders = []
     for pid, target in zip([shared,shared,other], targets):
         oid = str(uuid4())
@@ -298,7 +302,7 @@ def test_shared_place_invalidation_is_independent_and_survives_provider_failure(
     with monkeypatch.context() as disabled:
         def unavailable(*args):
             raise rp.HTTPException(503,"Serviço indisponível.")
-        disabled.setattr(rp, "google_duration", unavailable)
+        disabled.setattr(rp.tomtom, "travel_time", unavailable)
         failed = client.get(second+"/route",headers=admin).json()
         assert failed["needs_review"] and "receipt" not in failed and "Sede de Âncora" in failed["error"]
     acknowledge(second)
@@ -425,9 +429,9 @@ def test_out_of_sequence_completion_preserves_remaining_journey(monkeypatch):
 
     def drive(origin, destination, departure):
         legs.append((origin[0], destination[0]))
-        return Decimal("600")
+        return 600, 0
 
-    monkeypatch.setattr(rp, "google_duration", drive)
+    monkeypatch.setattr(rp.tomtom, "travel_time", drive)
     now = datetime(2030, 1, 8, 9, tzinfo=timezone.utc)
     result = rp.forecast(request, route.model_dump(mode="json"), points, history, now)
     rows = {row["id"]: row for row in result["rows"]}
@@ -450,27 +454,3 @@ def test_continuous_work_across_midnight_uses_both_daily_totals():
     assert result["crosses_midnight"]
     assert result["totals"]["2030-07-01"]["work"] == 1800
     assert result["totals"]["2030-07-02"]["work"] == 3600
-
-
-def test_google_routes_request_uses_departure_and_only_needs_duration(monkeypatch):
-    import json
-    from io import BytesIO
-    captured = []
-    def endpoint(request, timeout):
-        captured.append(request)
-        return BytesIO(b'{"routes":[{"duration":"725.5s"}]}')
-    monkeypatch.setenv("LEM_GOOGLE_ROUTES_KEY","local-test")
-    monkeypatch.setattr(rp, "urlopen", endpoint)
-    departure = rp.local_instant("2030-07-01","09:15")
-    assert rp.google_duration((39,-8),(40,-7),departure) == Decimal("725.5")
-    request = captured[0]
-    assert request.full_url == "https://routes.googleapis.com/directions/v2:computeRoutes"
-    assert request.get_method() == "POST" and request.get_header("X-goog-fieldmask") == "routes.duration"
-    data = json.loads(request.data)
-    assert data["departureTime"] == "2030-07-01T08:15:00+00:00"
-    assert data["routingPreference"] == "TRAFFIC_AWARE" and data["travelMode"] == "DRIVE"
-    assert data["origin"]["location"]["latLng"] == {"latitude":39,"longitude":-8}
-    monkeypatch.delenv("LEM_GOOGLE_ROUTES_KEY")
-    with pytest.raises(rp.HTTPException) as unavailable:
-        rp.google_duration((39,-8),(40,-7),departure)
-    assert unavailable.value.status_code == 503

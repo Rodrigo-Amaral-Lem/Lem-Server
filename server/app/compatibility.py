@@ -11,9 +11,9 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.17.0"
-# Form v10 introduces selective trip timing and editable custom-delay assessments.
-MINIMUM_CLIENT = "0.15.3"
+VERSION = "0.18.0"
+# This client generation displays TomTom attribution and traffic delays.
+MINIMUM_CLIENT = "0.16.1"
 HEADER = "X-Lem-Client-Version"
 
 

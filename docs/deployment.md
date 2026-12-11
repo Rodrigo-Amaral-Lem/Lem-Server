@@ -22,7 +22,7 @@ dev up -d --build --wait
 sudo bash deploy/manage-entra.sh /etc/lem/dev.env entra plan
 ```
 
-Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. In release 0.17.0 the minimum client is 0.15.3 and the latest is 0.17.0 for Entra and legacy. Coordinate the API and app update. Clients on 0.15.3 can continue working with an update notice. Clients below 0.15.3 receive the upgrade explanation on login and on authenticated requests. Legacy installations continue using the HTTPS Compose file below.
+Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. In release 0.18.0 the minimum client is 0.16.1 and the latest is 0.18.0 for Entra and legacy. Coordinate the API and app update. Clients on 0.16.1 can continue working with an update notice. Clients below 0.16.1 receive the upgrade explanation on login and on authenticated requests. Legacy installations continue using the HTTPS Compose file below.
 
 ## Local development
 
@@ -77,8 +77,8 @@ runs the API as user `lem`.
 | `LEM_DOMAIN` | Proxy hostname; default `lem.rodrod.pt` |
 | `POSTGRES_PASSWORD` | Required database password; installer generates URL-safe hex |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | Initial account only; password must have at least 12 characters |
-| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.15.3`, latest `0.17.0` |
-| `LEM_GOOGLE_ROUTES_KEY` | Server-side key for the Google Routes API. Used for travel estimates when the Google provider is selected. |
+| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.16.1`, latest `0.18.0` |
+| `LEM_TOMTOM_KEY` | Server-side TomTom credential for driving estimates with traffic and copyright attribution. |
 | `LEM_UPDATE_URL` | Optional HTTPS update/download instructions URL |
 | `LEM_EXPORT_CONCURRENCY`, `LEM_IMAGE_CONCURRENCY` | API admission slots; defaults 2/1, capped at 4/2 |
 | `LEM_DOWNLOAD_CONCURRENCY` | Simultaneous original-evidence responses per worker; default 8, capped at 16 |
@@ -98,18 +98,20 @@ Deploy the updated server for byte-range resume; updated clients safely restart 
 
 ### Work-order travel estimates
 
-Enable the Google Routes API for the server project. Restrict its key to that API, set an appropriate project quota and put the key in the installation's private Compose environment file. Recreate the API after changing the value. Confirm that a route between two distinct sites returns a duration. The server sends coordinates and expected departure time for driving estimates with traffic. A missing key, exhausted quota or failed lookup produces an error on the affected leg. Orders can still be managed without a route.
+For Entra or legacy installations, set `LEM_TOMTOM_KEY` in the private Compose environment file and recreate the API. The key must allow TomTom routing and copyright attribution. Set the installation's quota in the provider account. A mounted secret is also supported through `LEM_TOMTOM_KEY_FILE` inside the API container. A configured file takes precedence over the environment key.
 
-#### TomTom traffic evaluation in Dev
+Open a work order with two distinct locations. The agenda shows the travel time, traffic delay and TomTom attribution. The server sends the origin and destination coordinates and planned departure time. A missing credential, refused request or quota limit produces an error. Users can still manage orders without a route. Opening external navigation in Google Maps is a separate user action.
 
-On the Entra development VM, run `sudo bash deploy/configure-tomtom-dev` from the Server directory with the API already running. Enter the Evaluation key at the hidden prompt. The script writes `/etc/lem/tomtom-dev/evaluation.key`. Recreate the API using both Compose files:
+#### Existing Dev secret
+
+Dev can continue using its existing mounted key and Compose overlay. To rotate the key on the Entra Dev VM, run `sudo bash deploy/configure-tomtom-dev` and enter the key at the hidden prompt. Recreate the API using both Compose files.
 
 ```sh
 sudo docker compose -p lem-entra-dev --env-file /etc/lem/dev.env \
   -f deploy/compose.entra.yml -f deploy/compose.tomtom-dev.yml up -d --build --no-deps api
 ```
 
-Keep both files in subsequent Dev updates. The API selects TomTom for attribution-capable clients on the Dev origin and restricts forecasts to the two synthetic test locations. Open the saved route in the app to check the TomTom attribution and traffic delay. The pilot uses its existing routing configuration.
+Include the overlay in subsequent updates while using this secret. Work-order forecasts accept ordinary site coordinates.
 
 ## First installation — on the server
 

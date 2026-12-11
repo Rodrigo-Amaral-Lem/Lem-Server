@@ -18,7 +18,7 @@ services:
       timeout: 5s
       retries: 10
   api:
-    image: lem-api:0.17.0
+    image: lem-api:0.18.0
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -29,12 +29,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://lem:${POSTGRES_PASSWORD}@db:5432/lem
       LEM_AUTH_MODE: legacy
-      LEM_GOOGLE_ROUTES_KEY: ${LEM_GOOGLE_ROUTES_KEY:-}
+      LEM_TOMTOM_KEY: ${LEM_TOMTOM_KEY:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@lem.pt}
       ADMIN_NAME: ${ADMIN_NAME:-Administrador}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Defina ADMIN_PASSWORD em .env}
-      LEM_MIN_CLIENT_VERSION: ${LEM_MIN_CLIENT_VERSION:-0.15.3}
-      LEM_LATEST_CLIENT_VERSION: ${LEM_LATEST_CLIENT_VERSION:-0.17.0}
+      LEM_MIN_CLIENT_VERSION: ${LEM_MIN_CLIENT_VERSION:-0.16.1}
+      LEM_LATEST_CLIENT_VERSION: ${LEM_LATEST_CLIENT_VERSION:-0.18.0}
       LEM_UPDATE_URL: ${LEM_UPDATE_URL:-}
       LEM_EXPORT_CONCURRENCY: ${LEM_EXPORT_CONCURRENCY:-2}
       LEM_IMAGE_CONCURRENCY: ${LEM_IMAGE_CONCURRENCY:-1}
