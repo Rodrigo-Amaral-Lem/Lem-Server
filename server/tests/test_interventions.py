@@ -68,6 +68,43 @@ def test_import_atomic_membership_dates_and_retries(setup, today):
         assert db.scalar(select(func.count()).select_from(CorrectiveCoverage)) == 2
 
 
+@pytest.mark.parametrize("backend", ["setup", "postgres_setup"])
+def test_uncovered_self_assignment_and_contract_edits(backend, request, today):
+    client, admin, preventive, _ = request.getfixturevalue(backend)
+    upload(client, admin, preventive["id"], True, xlsx(["ÂNCORA North"])).raise_for_status()
+    station = client.get("/api/stations", headers=admin).json()[0]
+    coverage = import_contract(client, admin, [station["external_id"]]).json()
+    uid, tech = account(client, admin, "tecnica")
+    _, outsider = account(client, admin, "outro")
+    client.put(f"/api/contracts/{preventive['id']}/users/{uid}", headers=admin).raise_for_status()
+    path = "/api/interventions/" + str(uuid4())
+    job = dict(kind="corrective", station_id=station["id"], contract_id=None)
+    assert client.put(path, headers=outsider, json=job).status_code == 404
+    for fields in [dict(contract_id=coverage["id"]), dict(technician=uid), dict(notes="Atribuição")]:
+        assert client.put(path, headers=tech, json={**job, **fields}).status_code == 403
+    saved = client.put(path, headers=tech, json=job)
+    saved.raise_for_status()
+    assert client.put(path, headers=tech, json=job).json() == saved.json()
+    scopes = client.get("/api/contracts", headers=tech).json()
+    intervention = next(row["intervention"] for row in scopes if row["id"] == saved.json()["id"])
+    assert intervention["technician"] == uid and intervention["contract"] is None
+
+    previous = next(row for row in scopes if row["id"] == preventive["id"])
+    edit = {key: previous[key] for key in ("company", "year", "semester", "kind")}
+    preventive_edit = {**edit, "previous": edit, "company": "Âncora Repair"}
+    corrective_edit = {**coverage, "previous": coverage, "name": "Manutenção Field"}
+    for url, fields in [(f"/api/contracts/{preventive['id']}/details", preventive_edit),
+                        (f"/api/corrective-contracts/{coverage['id']}/details", corrective_edit)]:
+        assert client.put(url, headers=tech, json=fields).status_code == 403
+        edited = client.put(url, headers=admin, json=fields)
+        edited.raise_for_status()
+        assert client.put(url, headers=admin, json=fields).json() == edited.json()
+        assert client.put(url, headers=admin, json={**fields, "company": "Outro"}).status_code == 409
+    assert client.get("/api/corrective-contracts", headers=admin).json()[0]["name"].endswith("Manutenção Field")
+    assert client.get(f"/api/corrective-contracts/{coverage['id']}/members", headers=admin).json()[0]["id"] == station["id"]
+    assert any(row["company"] == "Âncora Repair" for row in client.get("/api/contracts", headers=tech).json())
+
+
 def test_corrective_coverage_reads_only_the_first_excel_tab(setup, today):
     client, admin, preventive, _ = setup
     label = "Ação-Â North"

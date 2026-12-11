@@ -129,6 +129,10 @@ class TransferInput(BaseModel):
     base_revision: int = Field(ge=1)
 
 
+class PreventiveContractEdit(NewContract):
+    previous: NewContract
+
+
 class TrashContractInput(BaseModel):
     confirmation: str = Field(max_length=20)
 
@@ -752,6 +756,28 @@ def create_app(url=None, bootstrap=True):
             db.rollback()
             raise HTTPException(409, "Contrato já existe") from None
         return {"id": c.id, "name": c.name}
+
+    @app.put("/api/contracts/{cid}/details")
+    def edit_contract(cid: str, body: PreventiveContractEdit, u=Depends(admin), db=Depends(db_dep)):
+        lock_catalogue(db)
+        contract = accessible(db, u, cid, write=True)
+        interventions.require_preventive_scope(db, cid)
+        desired = (body.company, body.year, body.semester, body.kind)
+        current = (contract.company, contract.year, contract.semester, contract.kind)
+        previous = body.previous
+        if current == desired:
+            return {"id": cid, "name": contract.name}
+        if current != (previous.company, previous.year, previous.semester, previous.kind):
+            raise HTTPException(409, "O contrato foi alterado. Atualize os dados antes de editar.")
+        contract.company, contract.year, contract.semester, contract.kind = desired
+        contract.name = f"{body.year}_{body.semester}ºS_{body.company}_{body.kind}"
+        audit(db, u, "contract.edit", cid)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "Contrato já existe") from None
+        return {"id": cid, "name": contract.name}
 
     @app.put("/api/contracts/{cid}/users/{user_id}")
     def assign(cid: str, user_id: str, u=Depends(admin), db=Depends(db_dep)):

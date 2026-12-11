@@ -35,6 +35,18 @@ class DraftHandoff(BaseModel):
     base_revision: int = Field(ge=1)
 
 
+class CoverageDetails(BaseModel):
+    company: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=240)
+    start: date
+    end: date
+
+
+class CorrectiveContractEdit(CoverageDetails):
+    name: str = Field(min_length=1, max_length=115)
+    previous: CoverageDetails
+
+
 class Share(BaseModel):
     technician: UUID | None
     previous: UUID | None
@@ -95,6 +107,15 @@ def contract_data(contract):
             "start": contract.start, "end": contract.end}
 
 
+def commercial_title(company, name, start):
+    if not name or not company:
+        raise HTTPException(422, "Indique o cliente e o nome do contrato.")
+    title = f"{start.year}_{company}_{name}"
+    if len(title) > 240:
+        raise HTTPException(422, "O nome completo do contrato excede 240 caracteres.")
+    return title
+
+
 def report_context(db, job, code):
     coverage = db.get(CorrectiveContract, job.corrective_contract_id) if job.corrective_contract_id else None
     return {"intervention": {"id": job.id, "kind": job.kind, "reference": code},
@@ -103,7 +124,7 @@ def report_context(db, job, code):
 
 def require_preventive_scope(db, scope):
     if db.get(Intervention, scope):
-        raise HTTPException(409, "Utilize o menu da intervenção para gerir esta tarefa.")
+        raise HTTPException(409, "Abra o pedido na ficha do PCVE ou na OT associada.")
 
 
 def active_report():
@@ -165,11 +186,7 @@ def register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, 
                         start: date = Form(), end: date = Form(), file: UploadFile = File(),
                         u=Depends(admin), db=Depends(db_dep)):
         company, name = company.strip(), name.strip()
-        if not name or not company:
-            raise HTTPException(422, "Indique o cliente e o nome do contrato.")
-        title = f"{start.year}_{company}_{name}"
-        if len(title) > 240:
-            raise HTTPException(422, "O nome completo do contrato excede 240 caracteres.")
+        title = commercial_title(company, name, start)
         rows = spreadsheet_ids(file_bytes(file))
         lock_catalogue(db)
         stations = stations_for_import(db, [{"external_id": value} for value in rows])
@@ -196,6 +213,32 @@ def register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, 
         db.commit()
         return {**contract_data(contract), "count": len(ids)}
 
+
+    @app.put("/api/corrective-contracts/{cid}/details")
+    def edit_contract(cid: UUID, body: CorrectiveContractEdit, u=Depends(admin), db=Depends(db_dep)):
+        key = str(cid)
+        lock_catalogue(db)
+        contract = db.get(CorrectiveContract, key)
+        if not contract:
+            raise HTTPException(404, "Contrato inexistente.")
+        company = body.company.strip()
+        title = commercial_title(company, body.name.strip(), body.start)
+        desired = dict(company=company, name=title, start=body.start.isoformat(), end=body.end.isoformat())
+        current = contract_data(contract)
+        if current == {"id": key, **desired}:
+            return current
+        if current != {"id": key, **body.previous.model_dump(mode="json")}:
+            raise HTTPException(409, "O contrato foi alterado. Atualize os dados antes de editar.")
+        # A contract that began in a previous year can still be maintained.
+        earliest = body.start if desired["start"] == contract.start else lisbon_now().date()
+        check_dates(body.start, body.end, earliest)
+        if db.scalar(select(CorrectiveContract.id).where(CorrectiveContract.id != key, CorrectiveContract.name == title)):
+            raise HTTPException(409, "Já existe um contrato de corretivas com este nome.")
+        contract.company, contract.name = company, title
+        contract.start, contract.end = desired["start"], desired["end"]
+        audit(db, u, "corrective-contract.edit", key)
+        db.commit()
+        return contract_data(contract)
 
     @app.get("/api/corrective-contracts/{cid}/members")
     def members(cid: UUID, u=Depends(admin), db=Depends(db_dep)):
@@ -274,8 +317,12 @@ def register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, 
 
     @app.put("/api/interventions/{iid}")
     def create(iid: UUID, body: NewIntervention, u=Depends(user_dep), db=Depends(db_dep)):
-        if u.role != "admin" and (body.kind != "commissioning" or body.technician or body.notes):
-            raise HTTPException(403, "A criação de corretivas e a atribuição a técnicos exigem um administrador.")
+        if u.role != "admin":
+            # Omission asks for automatic coverage. Technicians must explicitly
+            # request an uncovered corrective, even on a station with coverage.
+            uncovered = "contract_id" in body.model_fields_set and body.contract_id is None
+            if body.technician or body.notes or (body.kind == "corrective" and not uncovered):
+                raise HTTPException(403, "Só pode criar pedidos próprios. As corretivas têm de ser fora de contrato.")
         key = str(iid)
         digest = hashlib.sha256(json.dumps(body.model_dump(mode="json", exclude_unset=True),
                                           sort_keys=True).encode("utf-8")).hexdigest()
