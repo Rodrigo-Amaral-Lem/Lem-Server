@@ -11,7 +11,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.18.0"
+VERSION = "0.18.1"
 # This client generation displays TomTom attribution and traffic delays.
 MINIMUM_CLIENT = "0.16.1"
 HEADER = "X-Lem-Client-Version"

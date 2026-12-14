@@ -40,7 +40,7 @@ def test_connector_tests_validate_independently_and_export_frozen_labels(setup):
     charger = c.get(f"/api/contracts/{contract['id']}/chargers", headers=h).json()[0]
     with app.state.factory() as db:
         row = db.get(Charger, charger["id"])
-        row.details = {**row.details, "connectors": "CCS2, CCS2", "postal_code": "1000-001 Lisboa"}
+        row.details = {**row.details, "connectors": "CCS, CCS2", "postal_code": "1000-001 Lisboa"}
         db.commit()
     rid = str(uuid.uuid4())
     path = "/api/reports/" + rid
@@ -52,7 +52,7 @@ def test_connector_tests_validate_independently_and_export_frozen_labels(setup):
         base_revision=0,
         status="draft",
         payload={"answers": payload},
-        load_test_connectors=["CCS2", "CCS2"],
+        load_test_connectors=["CCS", "CCS2"],
     )
     r = c.put(path, headers=h, json=body)
     assert r.status_code == 200, r.text

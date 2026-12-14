@@ -27,7 +27,7 @@ ALIASES = {
     "MENNEKES": "AC Type 2",
     "MENNEKESTYPE2": "AC Type 2",
     "MENNEKESTIPO2": "AC Type 2",
-    "CCS": "CCS",
+    "CCS": "CCS2",
     "CCS2": "CCS2",
     "CCSTYPE2": "CCS2",
     "CCSCOMBO2": "CCS2",

@@ -100,7 +100,7 @@ def active_contract(db, cid, allow_trash=False, write=True, *, report_scope=Fals
     if c is None:
         raise ValueError("Contrato inexistente")
     if not report_scope and db.get(Intervention, cid):
-        raise ValueError("Utilize o menu da intervenção para gerir esta tarefa.")
+        raise ValueError("Abra o pedido na ficha do PCVE ou na OT associada.")
     if not allow_trash and db.get(ContractTrash, cid):
         raise ValueError("Contrato na área de recuperação; recupere-o antes de o alterar")
     return c

@@ -103,6 +103,21 @@ python server/manage.py reset-password --email admin@example.test
 It prompts twice for a password and commits directly to the selected database. It does not recover
 old plaintext passwords. Prefer the full administrator console for routine account/data management.
 
+## Editing contracts
+
+In **Gestão**, select the contract and choose **Modificar contrato**. For a preventive
+contract the year, semester, company and contract type determine its name. For example,
+changing the type from `TRE_Lidl` to `O&M_SLA_Lidl` updates the last part of the name.
+Choose **Guardar alterações** and check the refreshed list. If another administrator has
+saved a different edit, reload the contract before applying your changes.
+
+Use **Gerir IDs do contrato** to remove or restore a PCVE. Removing an ID affects its
+membership in that contract. Other contracts using the same physical station keep their
+own notes and reports. Recover the ID within 14 days to retain its history.
+
+Technicians can create personal corrective requests outside a contract for stations they
+can already see. An administrator handles commercial coverage and assignment to others.
+
 ## Excel import and physical station identity
 
 Import is analysis → mapping/preview → commit. Preview does not apply catalogue changes. A commit is
@@ -160,7 +175,9 @@ inconsistent corrections return a conflict. Historical snapshots are preserved. 
 
 ### Connectors and work-order locations
 
-Excel import recognizes **MastHood** and preserves counts in the per-connector load tests. In the desktop station editor, **Adicionar MastHood** appends this type.
+Excel import recognizes **MastHood** and preserves counts in the per-connector load tests.
+When interpreting connector types, the server treats a historical **CCS** label as **CCS2**.
+Use **CCS1** or **CCS2** for new entries.
 
 Administrators can create an office or rest location when planning a route. Record its name, address and coordinates and add a description. Editing the address or coordinates flags pending routes that use it for review. Opening each affected route refreshes its remaining schedule. Performed visits keep the recorded location. Correct a mistaken arrival or departure from its route and supply the reason for the audit history.
 

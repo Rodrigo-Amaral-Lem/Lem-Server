@@ -85,6 +85,9 @@ are enabled only when `LEM_API_DOCS=1`.
 | PUT `/api/account/password` | Legacy technician or administrator changes their own password with `current_password`, `new_password` and `confirmation`. Keeps the calling session and revokes the account’s other sessions. |
 | PUT `/api/users/{user_id}/password` | Legacy administrator resets a technician's password and revokes all their sessions |
 | GET/POST `/api/contracts` | Visible contracts / administrator creation |
+| PUT `/api/contracts/{cid}/details` | Administrator edits preventive `company`, `year`, `semester` and `kind` with the original values in `previous`. Returns the same ID and the generated name. |
+| PUT `/api/corrective-contracts/{cid}/details` | Administrator edits commercial `company`, short `name`, `start` and `end`. Send the original four fields in `previous`, including the full stored name. |
+| PUT `/api/interventions/{iid}` | Create a request for a visible station. A technician creating a personal corrective must send `"contract_id": null` and leave technician and notes unset. Omission requests automatic coverage, which requires an administrator. |
 | PUT `/api/contracts/{cid}/presentation` | Administrator issuer/client-logo update with `base_revision` |
 | GET `/api/contracts/{cid}/presentation` | Current authorized contract presentation before online export |
 | PUT `/api/contracts/{cid}/users/{user_id}` | Assign access |
@@ -112,6 +115,15 @@ are enabled only when `LEM_API_DOCS=1`.
 Deleting a photo from a draft removes any current or historical signature reference to its ID in
 that same report revision. For a correction draft, the change applies to the editable copy.
 The original closed report keeps its signed image.
+
+## Contract edits
+
+Read the current contract before editing it. The server compares the original fields under
+the catalogue lock. A retry that already matches the saved state succeeds without a second
+edit. A competing edit or duplicate name returns 409. Refresh before resolving a conflict.
+An edit preserves the contract ID, assignments, PCVE memberships and stored report snapshots.
+Use membership operations separately. For a removal, send the listed `membership_revision`
+as a query parameter. Recovery advances this revision so a delayed removal returns 409.
 
 ## Station catalogue
 
@@ -258,7 +270,7 @@ Assigned technicians record arrivals and departures through `PUT .../route/event
 
 ### Checklist v10 migration and compatibility
 
-App/API 0.18.0 use checklist v10 and enforce a minimum client of 0.16.1 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
+App/API 0.18.1 use checklist v10 and enforce a minimum client of 0.16.1 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
 Sync can request `include_stored_payload=true` on a report GET. If the visible form has been
 projected, `stored_payload` provides the original answer snapshot for a lost evidence acknowledgement.
 Independent photo uploads also persist that migration before validating the projected checkpoint.
