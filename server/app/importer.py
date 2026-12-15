@@ -29,6 +29,8 @@ from .import_profiles import (
     is_contract_notes,
     is_operator_header,
     normalize_contract_notes,
+    normalize_station_power,
+    station_headers,
     STATIONS_COLUMNS,
     STATIONS_PROFILE,
     is_stations_header,
@@ -77,7 +79,9 @@ def contract_workbook(rows, *, include_notes):
     columns["operator"] = "Operador atual"
     if include_notes:
         columns["contract_notes"] = "Notas"
-    for key in sorted({key for _, details, _ in rows for key in details if key.startswith("extra.")}):
+    extra_headers = {key for _, details, _ in rows for key in normalize_station_power(details)
+                     if key.startswith("extra.")}
+    for key in sorted(extra_headers):
         if not obsolete_station_field(key) and not is_contract_notes(key):
             columns[key] = key
     if len(columns) > 256 or len(rows) >= 100000 or (len(rows) + 1) * len(columns) > 2000000:
@@ -100,7 +104,7 @@ def contract_workbook(rows, *, include_notes):
 
     sheet.append([literal(label) for label in columns.values()])
     for identifier, details, notes in rows:
-        values = {**details, "external_id": identifier, "contract_notes": notes}
+        values = {**normalize_station_power(details), "external_id": identifier, "contract_notes": notes}
         sheet.append([literal(values.get(key)) for key in columns])
     output = BytesIO()
     book.save(output)
@@ -125,26 +129,28 @@ def analyse(data):
         for s in w:
             # Workbooks not written by Excel may omit <dimension>; max_row/max_column
             # are then None. Read the normal preview window, not a single cell.
-            sample = [
-                [str(c) if c is not None else "" for c in row]
-                for row in s.iter_rows(
-                    min_row=1,
-                    max_row=min(12, s.max_row or 12),
-                    max_col=min(60, s.max_column or 60),
-                    values_only=True,
-                )
-            ]
+            rows = s.iter_rows(
+                min_row=1,
+                max_row=min(12, s.max_row or 12),
+                max_col=s.max_column or 256,
+                values_only=True,
+            )
+            sample = []
+            profile = None
+            for row, values in enumerate(rows, 1):
+                cells = [str(c) if c is not None else "" for c in values]
+                if profile is None:
+                    profile = recommended(cells, s.title, row)
+                # The client maps a custom sheet from row one or uses the
+                # recommended header. Only sample data may omit later columns.
+                is_header = row == 1 or (profile and profile["header_row"] == row)
+                sample.append(cells if is_header else cells[:60])
             if s.max_row is None or s.max_column is None:
                 # Without declared bounds rows are padded: trim the unused tail.
                 width = max((i + 1 for row in sample for i, c in enumerate(row) if c), default=1)
                 sample = [row[:width] for row in sample]
                 while len(sample) > 1 and not any(sample[-1]):
                     sample.pop()
-            profile = None
-            for row, header in enumerate(sample, 1):
-                profile = recommended(header, s.title, row)
-                if profile:
-                    break
             sheets.append(
                 {
                     "name": s.title,
@@ -219,6 +225,11 @@ def parse(data, mapping, *, contract_notes=True):
         ]
         if not header or not any(header):
             raise HTTPException(422, "Linha de cabeçalho vazia ou fora dos dados da folha")
+        # Check the worksheet itself before an inferred or explicit mapping
+        # can silently select the last of two competing operator columns.
+        operator_headers = [label for label in header if is_operator_header(label)]
+        if len(operator_headers) > 1:
+            raise HTTPException(422, "Cabeçalho de operador repetido")
         standard = is_stations_header(header) or mapping.get("profile") == STATIONS_PROFILE
         columns = mapping.get("columns", {})
         if not isinstance(columns, dict):
@@ -237,20 +248,18 @@ def parse(data, mapping, *, contract_notes=True):
         if standard:
             # Validate the supplied layout, including optional column headers.
             # The caller cannot bypass mandatory checks by hiding/remapping a field.
+            expected = station_headers(header)
             for col, field, label, required in STATIONS_COLUMNS:
                 index = ord(col) - ord("A")
-                if index >= len(header) or header[index] != label:
+                if index >= len(header) or header[index] != expected[field]:
                     raise HTTPException(
                         422, f'Formato Stations: a coluna {col} deve ter o cabeçalho "{label}"'
                     )
-                if columns.get(field) and columns[field] != label:
+                if columns.get(field) and columns[field] not in (label, expected[field]):
                     raise HTTPException(422, f"Formato Stations: {label} deve usar a coluna {col}")
             # A standard template has a deterministic mapping; import every field,
             # while only the fields marked required need populated cells.
-            operator_headers = [label for label in header if is_operator_header(label)]
-            if len(operator_headers) > 1:
-                raise HTTPException(422, "Cabeçalho de operador repetido")
-            columns = {field: label for _, field, label, _ in STATIONS_COLUMNS}
+            columns = expected
             columns.update({label: label for label in header if label.startswith("extra.")})
             if operator_headers:
                 columns["operator"] = operator_headers[0]
@@ -315,7 +324,7 @@ def parse(data, mapping, *, contract_notes=True):
             if "connectors" in rec:
                 rec["connectors"] = connector_text(rec["connectors"])
                 try:
-                    connector_names(rec["connectors"])
+                    connector_names(rec["connectors"], reject_ambiguous=True)
                 except ValueError as error:
                     column = openpyxl.utils.get_column_letter(indexes["connectors"] + 1)
                     cell = f"{column}{num}"
@@ -342,7 +351,6 @@ def parse(data, mapping, *, contract_notes=True):
                 errors.extend(missing)
                 if missing:
                     continue
-                rec["power_unit"] = "kVA"
                 rec["import_profile"] = STATIONS_PROFILE
             if not ext or len(ext) > 200 or ext in seen:
                 errors.append(
@@ -364,7 +372,7 @@ def parse(data, mapping, *, contract_notes=True):
                     rec["source"][header[indexes[field]]] = rec[field]
             if operator:
                 rec["operator"] = operator
-            record = {"external_id": ext, "details": rec}
+            record = {"external_id": ext, "details": rec, "line": num}
             if contract_notes and note_index is not None:
                 record["contract_notes"] = note
             records.append(record)

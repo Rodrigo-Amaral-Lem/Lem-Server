@@ -3,12 +3,16 @@ from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from io import BytesIO
+import json
 import uuid
+from zipfile import ZipFile
 import pytest
+from PIL import Image
+from pypdf import PdfReader
 from sqlalchemy import select, func, event
-from test_workflow import setup, add_signature
+from test_workflow import setup, add_signature, answers, upload, TEMPLATE
 from test_export_resources import make_report
-from test_report_delete import evidence_digest
+from test_report_delete import evidence_digest, technician
 from app.models import Audit, Report, Photo, ReportCorrection, DeletedReport
 
 
@@ -74,6 +78,68 @@ def test_atomic_replacement_preserves_evidence_owner_and_retry(correction_case,p
     row = next(r for r in rows if r['id']==draft['charger_id'])
     assert [r['id'] for r in row['reports']]==[draft['id']]
     assert row['report_replacements']=={original['id']:draft['id']}
+
+
+def test_rotating_first_photo_keeps_before_after_order_in_correction_and_export(setup):
+    client, admin, contract, app = setup
+    admin = {**admin, "X-Lem-Client-Platform": "windows"}
+    cid = contract["id"]
+    upload(client, admin, cid, True).raise_for_status()
+    tech = technician(client, admin, cid, "photos@example.test")
+    charger = client.get(f"/api/contracts/{cid}/chargers", headers=tech).json()[0]
+    rid = str(uuid.uuid4())
+    path = f"/api/reports/{rid}"
+    payload = {"answers": answers()}
+    note = "Ligação na Âncora / 1 antes, 2 depois"
+    payload["answers"]["EST.18"] = {"value": "", "notes": note}
+    draft = {"status": "draft", "base_revision": 0, "charger_id": charger["id"],
+             "checklist_version": TEMPLATE["version"], "payload": payload}
+    client.put(path, headers=tech, json=draft).raise_for_status()
+
+    def attach(url, headers, name, size, color, replaces=None):
+        image = BytesIO()
+        Image.new("RGB", size, color).save(image, "PNG")
+        data = {"base_revision": 1, "checkpoint": "EST.18"}
+        if replaces:
+            data["replaces_id"] = replaces
+        response = client.put(f"{url}/photos/{uuid.uuid4()}", headers=headers, data=data,
+                              files={"file": (name, image.getvalue(), "image/png")})
+        response.raise_for_status()
+        return response.json()["id"]
+
+    first = attach(path, tech, "Árvore-before.png", (61, 43), "red")
+    attach(path, tech, "Visão-after.png", (73, 41), "blue")
+    add_signature(client, tech, rid, payload)
+    closed = client.put(path, headers=tech, json={**draft, "status": "closed", "base_revision": 1})
+    closed.raise_for_status()
+    copy = start((client, admin, contract, app, closed.json()))
+    url = f"/api/reports/{copy['id']}"
+    attach(url, admin, "Árvore-rodada.png", (43, 61), "red", copy["correction"]["photo_map"][first])
+    edited = client.get(url, headers=admin).json()
+    client.post(url + "/correction/commit", headers=admin, json=body(edited)).raise_for_status()
+    saved = client.get(url, headers=tech).json()
+    bundle = client.get(url + "/bundle", headers=tech)
+    bundle.raise_for_status()
+    with ZipFile(BytesIO(bundle.content)) as archive:
+        manifest = json.loads(archive.read(saved["identifier"] + ".json"))
+        pdf = PdfReader(BytesIO(archive.read(saved["identifier"] + ".pdf")))
+
+    # Follow the drawing commands, since PDF resources alone have no display order.
+    drawn = []
+    def record_image(operator, operands, *_):
+        if operator == b"Do":
+            image = page["/Resources"]["/XObject"][operands[0]]
+            if image["/Width"] in (43, 73):
+                drawn.append((image["/Width"], image["/Height"]))
+
+    pages = []
+    for page in pdf.pages:
+        pages.append(page.extract_text(visitor_operand_before=record_image))
+    assert note in " ".join(pages)
+    assert drawn == [(43, 61), (73, 41)]
+    for report in (edited, saved, manifest):
+        names = [p["filename"] for p in report["photos"] if p["checkpoint"] == "EST.18"]
+        assert names == ["Árvore-rodada.png", "Visão-after.png"]
 
 
 def test_changing_only_start_keeps_public_filename_and_replaces_uuid(correction_case):

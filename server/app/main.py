@@ -59,10 +59,11 @@ from .request_limits import RequestBodyLimit
 from .compatibility import ClientPolicy, VERSION
 from .branding import selection, contract_logos, contract_presentation, save_presentation, ISSUERS
 from .importer import analyse, parse, contract_workbook
-from .import_profiles import normalize_contract_notes
+from .import_confirmation import check_preview, preview_id
+from .import_profiles import normalize_contract_notes, normalize_station_power
 from .images import InvalidImage
 from .media import inspect_evidence
-from .checklist import TEMPLATE, FROZEN_TEMPLATES, for_charger, corrected_draft_template, corrected_draft_payload, connector_names
+from .checklist import TEMPLATE, FROZEN_TEMPLATES, for_charger, corrected_draft_template, corrected_draft_payload, connector_alias
 from .measurements import digits as measurement_digits, format_value, not_applicable, canonical, milliamp
 from .maintenance_rules import apply_assessments, reading as maintenance_reading
 from .maintenance_migration import upgrade_checkpoint, persist_upgrade
@@ -205,7 +206,7 @@ def create_app(url=None, bootstrap=True):
     mode = account_identity.auth_mode()
     scope = account_identity.session_scope(mode)
     engine, Factory = database(url)
-    work_orders.recover_purged_intervention_items(Factory)
+    work_orders.recover_purged_work_items(Factory)
     policy = ClientPolicy(mode)
     federation_keys = None
 
@@ -437,6 +438,7 @@ def create_app(url=None, bootstrap=True):
                     Photo.digest,
                     func.length(Photo.data).label("size"),
                 ).where(Photo.report_id == rid)
+                .order_by(Photo.created, Photo.id)
             )
         ]
 
@@ -470,6 +472,11 @@ def create_app(url=None, bootstrap=True):
             item = work_orders.bound_item(db, r.id)
         expired = db.get(work_orders.ExpiredVisitDraft, r.id) if not item and r.status == "draft" else None
         recovery = r.status == "draft" and (expired or (item and item.state != "pending"))
+        # Project the corrected unit for older drafts, closed reports and exports.
+        # Keep the original signed snapshot and the station values at that visit.
+        snapshot = r.snapshot
+        if isinstance(snapshot.get("charger"), dict):
+            snapshot = {**snapshot, "charger": normalize_station_power(snapshot["charger"])}
         return {
             "id": r.id,
             "contract_id": contract_id,
@@ -487,7 +494,7 @@ def create_app(url=None, bootstrap=True):
             "revision": r.revision,
             "status": r.status,
             "payload": corrected_draft_payload(payload, schema, projection_status),
-            "snapshot": r.snapshot,
+            "snapshot": snapshot,
             "template": corrected_draft_template(schema, projection_status),
             "started": r.started,
             "updated": r.updated,
@@ -645,12 +652,14 @@ def create_app(url=None, bootstrap=True):
             query = query.where(Contract.id.in_(full | scoped_targets.keys()))
         scopes = list(db.scalars(query))
         jobs = interventions.catalogue_jobs(db, [c.id for c in scopes if c.kind in ("corrective", "commissioning")], u)
+        # A corrective scope stores the customer at creation. Its commercial contract can change later.
+        current_customers = {key: job["contract"]["company"] for key, job in jobs.items() if job["contract"]}
         return [
             {
                 "id": c.id,
                 **({"intervention": jobs[c.id]} if c.id in jobs else {}),
                 **({"order_only": True, "order_targets": scoped_targets[c.id]} if u.role != "admin" and c.id not in full else {}),
-                "company": c.company,
+                "company": current_customers.get(c.id, c.company),
                 "year": c.year,
                 "semester": c.semester,
                 "kind": c.kind,
@@ -1040,7 +1049,8 @@ def create_app(url=None, bootstrap=True):
         db.commit()
         return result
 
-    @app.get("/api/companies/{company}/import-profile")
+    # ASGI decodes the slash in names such as "North / South" before route matching.
+    @app.get("/api/companies/{company:path}/import-profile")
     def profile(company: str, u=Depends(admin), db=Depends(db_dep)):
         p = db.get(ImportProfile, company)
         return p.mapping if p else {}
@@ -1067,10 +1077,21 @@ def create_app(url=None, bootstrap=True):
             raise HTTPException(422, "Mapeamento deve ser objeto")
         return config
 
-    def import_preview(result):
-        return {"count": result["count"], "errors": result["errors"],
-                "sample": result["records"][:10], "records": result["records"],
-                "profile": result.get("profile"), "operation_id": uid()}
+    def import_preview(db, kind, cid, digest, config, result):
+        records = result["records"]
+        if kind == "corrective":
+            stations = interventions.coverage_stations(db, records)
+            errors = interventions.check_removed_coverage(db, cid, records, stations)
+            if errors:
+                removed = {error["id"] for error in errors}
+                records = [row for row in records if row["external_id"] not in removed]
+                result["errors"].extend(errors)
+        else:
+            stations = stations_for_import(db, records)
+        operation = preview_id(db, kind, cid, digest, config, records, stations)
+        return {"count": len(records), "errors": result["errors"],
+                "sample": records[:10], "records": records,
+                "profile": result.get("profile"), "operation_id": str(operation)}
 
     def import_records(result):
         if result["errors"]:
@@ -1117,18 +1138,16 @@ def create_app(url=None, bootstrap=True):
             result = interventions.corrective_sheet(data, config.get("current_operator", ""))
         else:
             result = parse(data, config, contract_notes=False)
+        # Scope the receipt to this contract so a retry cannot reapply a stale operator.
+        digest = hashlib.sha256(b"corrective:" + cid.bytes + data).hexdigest()
         if not commit:
             require_coverage(db, key)
-            if not result["errors"]:
-                interventions.coverage_stations(db, result["records"])
-            return import_preview(result)
+            return import_preview(db, "corrective", key, digest, config, result)
         records = import_records(result)
         if not records:
             raise HTTPException(422, "O Excel não contém IDs de PCVEs.")
         lock_catalogue(db)
         require_coverage(db, key)
-        # Scope the receipt to this contract so a retry cannot reapply a stale operator.
-        digest = hashlib.sha256(b"corrective:" + cid.bytes + data).hexdigest()
         if operation_id:
             prior = db.get(StationImportBatch, str(operation_id))
             if prior:
@@ -1136,6 +1155,7 @@ def create_app(url=None, bootstrap=True):
                     raise HTTPException(409, "Confirmação inválida. Repita a pré-visualização.")
                 return prior.result
         stations = interventions.coverage_stations(db, records)
+        check_preview(operation_id, db, "corrective", key, digest, config, records, stations)
         outcome = interventions.merge_coverage(db, key, records, stations)
         if operation_id:
             db.add(StationImportBatch(id=str(operation_id), mapping=config, digest=digest, result=outcome))
@@ -1150,12 +1170,12 @@ def create_app(url=None, bootstrap=True):
         data = file_bytes(file)
         config = import_mapping(mapping)
         result = parse(data, config, contract_notes=False)
+        digest = hashlib.sha256(data).hexdigest()
         if not commit:
-            return import_preview(result)
+            return import_preview(db, "catalogue", None, digest, config, result)
         records = import_records(result)
         if not records:
             raise HTTPException(422, "O Excel não contém IDs de PCVEs")
-        digest = hashlib.sha256(data).hexdigest()
         lock_catalogue(db)
         # A retry may arrive after another administrator's successful import.
         # Check the durable receipt under the same lock that protects station changes.
@@ -1166,6 +1186,7 @@ def create_app(url=None, bootstrap=True):
                     raise HTTPException(409, "A confirmação pertence a outra importação. Repita a pré-visualização.")
                 return prior.result
         existing = stations_for_import(db, records)
+        check_preview(operation_id, db, "catalogue", None, digest, config, records, existing)
         updated = len(existing)
         for record in records:
             get_or_create_station(db, record["external_id"], record["details"], existing)
@@ -1199,23 +1220,25 @@ def create_app(url=None, bootstrap=True):
             raise HTTPException(422, "Revisão do formato inválida")
         data = file_bytes(file)
         result = parse(data, config)
+        digest = hashlib.sha256(data).hexdigest()
         # Parsing does not need a contract lock: keep ordinary field requests
         # moving while a large workbook is decoded. Recheck access/retention
         # afterwards, then acquire the final lock directly (never upgrade a
         # shared lock). Only the database commit phase serializes writers.
         if not commit:
             accessible(db, u, cid)
-            return import_preview(result)
+            return import_preview(db, "preventive", cid, digest, config, result)
         records = import_records(result)
         lock_catalogue(db)
         contract = accessible(db, u, cid, write=True)
-        digest = hashlib.sha256(data).hexdigest()
         batch = str(operation_id) if operation_id else uid()
         prior = db.get(ImportBatch, batch)
         if prior:
             if prior.contract_id != cid or prior.mapping != config or prior.digest != digest:
                 raise HTTPException(409, "A confirmação pertence a outra importação. Repita a pré-visualização.")
             return prior.result
+        stations = stations_for_import(db, records)
+        check_preview(operation_id, db, "preventive", cid, digest, config, records, stations)
         if logos is not None or issuer is not None:
             current_style = contract_presentation(db, cid)
             save_presentation(db, cid, issuer or current_style["issuer"],
@@ -1226,7 +1249,6 @@ def create_app(url=None, bootstrap=True):
             c.external_id: c for c in db.scalars(select(Charger).options(joinedload(Charger.contract_note))
                                                   .where(Charger.contract_id == cid))
         }
-        stations = stations_for_import(db, records)
         for rec in records:
             station = get_or_create_station(db, rec["external_id"], rec["details"], stations)
             c = existing.get(rec["external_id"])
@@ -1521,7 +1543,7 @@ def create_app(url=None, bootstrap=True):
                 checklist = for_charger(FROZEN_TEMPLATES[body.checklist_version] if legacy_closed else TEMPLATE, charger.details)
                 # Older compatible clients still send the former Type 2 name.
                 # Compare physical connector order/count after alias normalization.
-                supplied_connectors = (connector_names(body.load_test_connectors)
+                supplied_connectors = ([connector_alias(name) for name in body.load_test_connectors]
                                        if body.load_test_connectors is not None else None)
             except ValueError as exc:
                 raise HTTPException(422, str(exc))
@@ -1883,9 +1905,18 @@ def create_app(url=None, bootstrap=True):
                 Photo.report_id == rid
             )
         ).one()
+        photo = Photo(
+            id=pid,
+            report_id=rid,
+            checkpoint=checkpoint,
+            filename=Path(file.filename or "foto").name[:250],
+            mime=mime,
+            digest=sha,
+            data=data,
+        )
         if replaces_id is not None:
             original = db.execute(
-                select(Photo.checkpoint, func.length(Photo.data)).where(
+                select(Photo.checkpoint, Photo.created, func.length(Photo.data).label("size")).where(
                     Photo.id == replaces_id, Photo.report_id == rid
                 )
             ).first()
@@ -1897,21 +1928,14 @@ def create_app(url=None, bootstrap=True):
                 for signature in r.payload.get(field, {}).values()
             ):
                 raise HTTPException(409, "A imagem da assinatura deve ser conservada")
+            # A crop or rotation replaces the attachment in place. Keep its
+            # position in the report and exports even though the bytes get a new ID.
+            photo.created = original.created
             count -= 1
-            total -= original[1]
+            total -= original.size
         if count >= 200 or total + len(data) > 400 * 1024 * 1024:
             raise HTTPException(413, "Máximo 200 evidências e 400 MiB por report")
-        db.add(
-            Photo(
-                id=pid,
-                report_id=rid,
-                checkpoint=checkpoint,
-                filename=Path(file.filename or "foto").name[:250],
-                mime=mime,
-                digest=sha,
-                data=data,
-            )
-        )
+        db.add(photo)
         audit(db, u, "photo.add", pid)
         ack = {"id": pid, "digest": sha}
         if replaces_id is not None:

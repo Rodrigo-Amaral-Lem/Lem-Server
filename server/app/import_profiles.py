@@ -66,7 +66,48 @@ def station_coordinate_text(field, value):
 
 
 def is_operator_header(label):
-    return str(label).strip().casefold() in {"operator", "current operator", "operador", "operador atual"}
+    return " ".join(str(label).casefold().split()) in {"operator", "current operator", "operador", "operador atual"}
+
+
+EXTRA_POWER = re.compile(
+    r"extra\.(pot[eê]ncia|limita[cç][aã]o\s+de\s+pot[eê]ncia|power(?:\s+limit)?)\s*\(\s*(kw|kva)\s*\)",
+    re.I,
+)
+
+
+def normalize_station_power(details):
+    """Keep the supplied numbers as written and label both power fields in kVA.
+
+    The historical kW label is corrected without converting the numeric value.
+    Raw Excel cells and unrelated text, including model names, retain their spelling.
+    """
+    result = dict(details or {})
+    for field in sorted(result):
+        target = field
+        if field.startswith("extra."):
+            match = EXTRA_POWER.fullmatch(field)
+            if not match:
+                continue
+            if match[2].casefold() == "kw":
+                # Preserve both values when an older partial import stored
+                # separate kW and kVA columns alongside the official field.
+                base = f"extra.{match[1]} (kVA)"
+                target = base
+                number = 2
+                while target in result:
+                    target = f"{base} · {number}"
+                    number += 1
+        elif field not in ("power", "power_limit"):
+            continue
+        value = result.get(field)
+        if isinstance(value, str):
+            value = re.sub(r"(\d)(?:\s*k(?:w|va))+\s*$", r"\1", value, flags=re.I)
+        if target != field:
+            del result[field]
+        result[target] = value
+    if "power" in result or "power_limit" in result or "power_unit" in result:
+        result["power_unit"] = "kVA"
+    return result
 
 
 def is_contract_notes(key):
@@ -113,22 +154,33 @@ def clean_station_details(details, *, repair_legacy_cedillas=False):
     if isinstance(result.get("source"), dict):
         result["source"] = {k: v for k, v in result["source"].items()
                             if not obsolete_station_field(k) and not is_contract_notes(k)}
-    return result
+    return normalize_station_power(result)
 
 
 def is_stations_header(header):
     return any(str(h).strip().casefold() == "station id" for h in header)
 
 
+def station_headers(header):
+    """Accept historical unit labels only in their original Stations columns."""
+    columns = {field: label for _, field, label, _ in STATIONS_COLUMNS}
+    for index, (_, field, label, _) in enumerate(STATIONS_COLUMNS):
+        if field not in ("power", "power_limit") or index >= len(header):
+            continue
+        actual = header[index].strip()
+        normalized = re.sub(r"\s*\(\s*k(?:w|va)\s*\)$", " (kVA)", actual, flags=re.I)
+        if normalized.casefold() == label.casefold():
+            columns[field] = actual
+    return columns
+
+
 def recommended(header, sheet, row):
     # A legacy PCVE may have only an ID. Its export uses the flexible ID
     # layout, leaving mandatory Stations validation unchanged.
-    sparse = list(header[:len(STATIONS_COLUMNS)]) == [
-        "ID", *(label for _, _, label, _ in STATIONS_COLUMNS[1:])
-    ]
+    columns = station_headers(header)
+    sparse = list(header[:len(STATIONS_COLUMNS)]) == ["ID", *list(columns.values())[1:]]
     if not sparse and not is_stations_header(header):
         return None
-    columns = {field: label for _, field, label, _ in STATIONS_COLUMNS}
     if sparse:
         columns["external_id"] = "ID"
     for label in header:

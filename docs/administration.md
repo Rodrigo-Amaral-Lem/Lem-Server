@@ -139,6 +139,16 @@ Import is analysis → mapping/preview → commit. Preview does not apply catalo
 atomic and includes a retry/batch identity. Keep source identifiers as text so leading zeroes in
 serial numbers and similar fields survive.
 
+If another administrator changes a field being imported after preview, the server rejects
+the confirmation. Compare the current PCVE or membership with the workbook before starting
+a new preview. A removed corrective ID must be recovered first. Preview identifies its row.
+
+Partial sheets can use the recognized power and operator headers without the full template.
+Keep only one operator column, even when using a mix of English and Portuguese headers.
+Write each connector count once, for example **2 x CCS2**. The first server startup after
+the update corrects legacy power and power-limit labels to kVA, preserving their numbers.
+Keep using kVA for new records. Original source cells and closed report snapshots are retained.
+
 The built-in `lem-stations-v1` profile recognizes the **Station ID** layout. Required cell values
 are Station ID, Morada, CCDR, Fabricante and Tomadas / Fichas. Nº(s) Série, Modelo, Fornecimento de
 Energia, Potência (kVA) and Limitação de Potência (kVA) may be empty, as may Código Postal, Latitude,
@@ -150,10 +160,11 @@ Model (EST.03) and serial number (EST.04) must be filled in the report
 before closure; drafts can retain these answers empty. The exact field/header mapping is maintained in
 [import_profiles.py](../server/app/import_profiles.py), not in a separate versioned document.
 
-Generic mappings and saved company profiles remain supported. The parser validates workbook
-structure, required cells, duplicates, coordinate/scalar forms and connector configuration before
-committing. Reusing a verified station must not let a stale workbook overwrite fields already
-confirmed by a technician.
+You can use a generic mapping or a saved profile, including for a company with a slash in
+its name. When you reimport an exported sheet, the suggested mapping includes additional
+fields through column 256. Before saving, the parser validates the workbook structure,
+required cells, duplicates, coordinates, scalar values and connector configuration.
+Reimporting a stale workbook preserves fields a technician has already confirmed.
 
 The optional **Notas** column (O in the supplied workbook) contains instructions for that ID
 in the selected contract. Reimporting a blank cell clears the notes for that ID. Omitting the
@@ -208,7 +219,11 @@ administrative changes that remove their access.
 | Remove an ID from a preventive contract | Within **14 days**, choose **Gerir IDs do contrato → Recuperar IDs retirados → Recuperar** or import the same ID into that contract again. After expiry, adding the ID allows new work but does not recover expired reports. The central PCVE and other contracts remain available. |
 | Remove an ID from a corrective contract | Under **Contratos de corretivas**, open **Gerir IDs** for the contract. **Retirar** removes its coverage and the associated interventions and reports. **Recuperar** restores them for **14 days**. A request deleted separately keeps its own 48-hour deadline. Recover coverage first and then recover that request separately before its deadline. |
 
-Refresh the membership list before confirming a new removal after another administrator restores an ID. After an intervention's recovery period ends, its permanent deletion records an impediment on its pending work-order visit. An order with no pending visits is completed.
+Refresh the membership list before confirming a new removal after another administrator restores an ID.
+Permanently deleting an intervention request or preventive contract records an impediment on each
+affected pending visit. Followers receive a notice and the order completes if no visits remain pending.
+On the first startup after this update, the server also resolves stranded visits when the contract is
+absent and a purge audit record or intervention deletion record confirms removal.
 
 Recovery ends at the displayed deadline even if the background purge has not yet run. Pre-upgrade detached IDs without a recorded expiry keep their historical handling.
 

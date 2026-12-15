@@ -21,7 +21,7 @@ from sqlalchemy import (
     inspect,
     select,
 )
-from .import_profiles import clean_station_details, is_contract_notes, normalize_contract_notes
+from .import_profiles import clean_station_details, is_contract_notes, normalize_contract_notes, normalize_station_power
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, relationship
 
 
@@ -103,6 +103,14 @@ class CorrectiveContract(Base):
     name: Mapped[str] = mapped_column(String(240), unique=True)
     start: Mapped[str] = mapped_column(String(10))
     end: Mapped[str] = mapped_column(String(10))
+
+
+class CorrectiveCreationReceipt(Base):
+    """Keep the original request identity independent of later catalogue edits."""
+    __tablename__ = "corrective_creation_receipts"
+    contract_id: Mapped[str] = mapped_column(ForeignKey("corrective_contracts.id", ondelete="CASCADE"),
+                                             primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
 
 
 class CorrectiveCoverage(Base):
@@ -249,7 +257,7 @@ class RemovedCoverage(Base):
 
 
 class MembershipRevision(Base):
-    """A restore advances the generation used to authorize removal retries."""
+    """Restoring or expiring a membership invalidates removal retries from its previous generation."""
     __tablename__ = "membership_revisions"
     kind: Mapped[str] = mapped_column(String(12), primary_key=True)
     contract_id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -307,6 +315,27 @@ def clean_existing_station_data(engine):
                     if model is Station:
                         values["updated"] = now()
                     connection.execute(table.update().where(table.c.id == key).values(**values))
+
+
+def migrate_station_power(engine):
+    """Relabel existing catalogue values once, without changing their magnitude."""
+    with engine.begin() as connection:
+        claimed = connection.execute(text(
+            "INSERT INTO completed_data_migrations (name) VALUES ('station-power-kva-v1') "
+            "ON CONFLICT (name) DO NOTHING RETURNING name"
+        )).first()
+        if claimed is None:
+            return
+        # SQLite already holds the write lock from claiming the marker. In
+        # PostgreSQL serialize against edits and Excel imports during startup.
+        connection.execute(select(StationCatalogueLock.id).with_for_update())
+        table = Station.__table__
+        rows = select(table.c.id, table.c.details).order_by(table.c.id)
+        for key, details in connection.execute(rows.execution_options(yield_per=500)):
+            normalized = normalize_station_power(details or {})
+            if normalized != details:
+                connection.execute(table.update().where(table.c.id == key).values(
+                    details=normalized, updated=now()))
 
 
 # Mutable owner-controlled draft or immutable closed report. snapshot/template freeze
@@ -628,6 +657,7 @@ def database(url=None):
     add_schema_column(engine, WorkItem.__tablename__, "resolved_before_start", "BOOLEAN NOT NULL DEFAULT FALSE")
     migrate_stations(engine)
     clean_existing_station_data(engine)
+    migrate_station_power(engine)
     with engine.begin() as connection:
         claimed = connection.execute(text(
             "INSERT INTO completed_data_migrations (name) VALUES ('work-order-recovery-drafts-v1') "

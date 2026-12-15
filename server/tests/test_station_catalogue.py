@@ -11,6 +11,9 @@ from threading import Barrier
 
 import openpyxl
 import pytest
+from fastapi import HTTPException
+from app.import_profiles import STATIONS_COLUMNS
+from app.importer import analyse, parse
 from app.models import ContractTrash, Station
 from test_stations_055 import draft
 from test_workflow import MAPPING, setup, upload
@@ -41,6 +44,105 @@ def read(client, headers):
     response = client.get("/api/stations", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def station_sheet(header, row):
+    book = openpyxl.Workbook()
+    book.active.title = "Stations"
+    book.active.append(header)
+    book.active.append(row)
+    output = BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("first_column", ["Station ID", "ID"])
+def test_legacy_power_headers_and_duplicate_operators(first_column):
+    headers = [label.replace("kVA", "kW") for _, _, label, _ in STATIONS_COLUMNS]
+    headers[0] = first_column
+    headers.append("Operador atual")
+    values = ["007", "Praça São João", "", "", "", "Norte", "", "", "007", "Marca", "DC 75 kW",
+              "75kW", "41,5 KW", "CCS2", "Âncora Charging"]
+    data = station_sheet(headers, values)
+    mapping = analyse(data)["sheets"][0]["recommended_mapping"]
+    assert mapping["columns"]["power"] == "Potência (kW)"
+    record, = parse(data, mapping)["records"]
+    details = record["details"]
+    assert (details["power"], details["power_limit"], details["power_unit"]) == ("75", "41,5", "kVA")
+    assert details["model"] == "DC 75 kW"
+    assert details["operator"] == "Âncora Charging"
+
+    # A saved mapping and an explicit override must not mask a second operator.
+    duplicate = station_sheet([*headers, "Operator"], [*values, "Outra empresa"])
+    for config in ({"sheet": "Stations"}, {**mapping, "current_operator": "New"}):
+        with pytest.raises(HTTPException, match="Cabeçalho de operador repetido") as error:
+            parse(duplicate, config)
+        assert error.value.status_code == 422
+
+
+def test_partial_power_import_export_and_station_edit_across_contracts(setup):
+    client, admin, first, app = setup
+    desktop = {**admin, "X-Lem-Client-Platform": "windows"}
+    contracts = [first["id"], second_contract(client, admin)]
+    for cid in contracts:
+        upload(client, admin, cid, True, excel(("007", "DC 75 kW"))).raise_for_status()
+
+    def member(cid):
+        row, = client.get(f"/api/contracts/{cid}/chargers", headers=admin).json()
+        return row
+
+    def export():
+        response = client.get(f"/api/contracts/{first['id']}/ids.xlsx", headers=admin)
+        response.raise_for_status()
+        return response.content
+
+    # Simulate a pre-upgrade record. Reading and exporting must not mutate it.
+    sid = member(first["id"])["station_id"]
+    with app.state.factory() as db:
+        station = db.get(Station, sid)
+        station.details = {**station.details, "power": "75kW", "power_limit": "41,5 KW",
+                           "power_unit": "kW", "operator": "Anterior"}
+        db.commit()
+    original, = read(client, admin)
+    rid, _, old = draft(client, admin, member(first["id"]))
+    data = export()
+    sheet = openpyxl.load_workbook(BytesIO(data)).active
+    assert [sheet[cell].value for cell in ("L1", "M1", "L2", "M2")] == [
+        "Potência (kVA)", "Limitação de Potência (kVA)", "75", "41,5"]
+    assert read(client, admin) == [original]
+
+    def apply(data, mapping):
+        preview = station_import(client, desktop, data, mapping=mapping).json()
+        assert not preview["errors"]
+        record, = preview["records"]
+        saved = station_import(client, desktop, data, mapping=mapping, commit=True,
+                               operation_id=preview["operation_id"])
+        assert saved.json() == {"created": 0, "updated": 1}
+        return record["details"]
+
+    apply(data, analyse(data)["sheets"][0]["recommended_mapping"])
+    saved, = read(client, admin)
+    assert saved["details"]["power"] == "75" and saved["details"]["power_unit"] == "kVA"
+    edited = client.patch(f"/api/stations/{sid}", headers=desktop, json={
+        "base_updated": saved["updated"], "fields": {"power": "50 kW", "power_limit": "0kVA", "power_unit": "kW"},
+    })
+    edited.raise_for_status()
+    assert [edited.json()["details"][k] for k in ("power", "power_limit", "power_unit")] == ["50", "0", "kVA"]
+    sheet = openpyxl.load_workbook(BytesIO(export())).active
+    assert (sheet["L2"].value, sheet["M2"].value) == ("50", "0")
+
+    columns = {"external_id": "ID", "power": "Potência (kVA)", "operator": "Current Operator", "address": "Morada"}
+    data = station_sheet(list(columns.values()), ["007", "120 kVA", "Âncora Charging", "Praça São João"])
+    preview = apply(data, {"sheet": "Stations", "columns": columns})
+    assert [preview[k] for k in ("power", "power_unit", "operator")] == ["120", "kVA", "Âncora Charging"]
+    for cid in contracts:
+        details = member(cid)["details"]
+        assert [details[k] for k in ("power", "power_limit", "power_unit", "operator", "address")] == [
+            "120", "0", "kVA", "Âncora Charging", "Praça São João"]
+    _, _, new = draft(client, admin, member(contracts[1]))
+    assert new["snapshot"]["charger"]["power"] == "120"
+    assert new["snapshot"]["charger"]["operator"] == "Âncora Charging"
+    assert client.get(f"/api/reports/{rid}", headers=admin).json()["snapshot"] == old["snapshot"]
 
 
 def test_catalogue_receipt_preserves_newer_import_on_retry(setup):

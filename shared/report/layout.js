@@ -94,7 +94,8 @@ function renderReport(report, styles, host) {
     fields.forEach(function(field) {
         var value = str(charger[field[0]]).trim();
         if (field[0] === "connectors") value = connectorText(value);
-        if (field[0] === "power" || field[0] === "power_limit") value = value.replace(/\s*kVA\s*$/i, "").trim();
+        // Historical reports may include a legacy unit in the number itself.
+        if (field[0] === "power" || field[0] === "power_limit") value = value.replace(/(\d)(?:\s*k(?:w|va))+$/i, "$1");
         if (value && (field[0] === "power" || field[0] === "power_limit")) value += " kVA";
         row(field[1], value);
     });

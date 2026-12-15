@@ -3,7 +3,7 @@
 
 """Contract retention and physical deletion. Never load photo BLOBs to purge.
 
-Lock order: contract -> charger/report -> photograph. API access takes a shared
+Purge lock order: catalogue -> contract -> charger/report -> photograph. API access takes a shared
 contract lock; trash/restore/purge take an exclusive lock. PostgreSQL therefore
 finishes an accepted operation before hiding/deleting its contract.
 """
@@ -12,7 +12,9 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, literal
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .models import (
     Contract,
     ContractBranding,
@@ -92,6 +94,26 @@ def reattach_charger(db, charger, *, restore=False):
     return True
 
 
+def expire_coverage(db, cutoff, link=None):
+    """Advance exactly the generations whose removal markers we discard under the catalogue lock."""
+    criteria = [RemovedCoverage.purge_after <= cutoff]
+    if link is not None:
+        criteria.extend([RemovedCoverage.contract_id == link.contract_id,
+                         RemovedCoverage.station_id == link.station_id])
+    # A linked job may be purged before the membership sweep, or several jobs
+    # may share one removal. Only the transaction that still sees the marker
+    # can advance the generation. Use a single upsert even for large imports.
+    due = select(literal("corrective"), RemovedCoverage.contract_id,
+                 RemovedCoverage.station_id, literal(1)).where(*criteria)
+    insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    revisions = insert(MembershipRevision).from_select(["kind", "contract_id", "member_id", "revision"], due)
+    db.execute(revisions.on_conflict_do_update(
+        index_elements=["kind", "contract_id", "member_id"],
+        set_={"revision": MembershipRevision.revision + 1},
+    ))
+    db.execute(delete(RemovedCoverage).where(*criteria))
+
+
 def purge_memberships(factory, instant=None):
     from .stations import lock_catalogue
     cutoff = (instant or utc_now()).isoformat()
@@ -110,25 +132,24 @@ def purge_memberships(factory, instant=None):
     if coverage_due:
         with factory.begin() as db:
             lock_catalogue(db)
-            db.execute(delete(RemovedCoverage).where(RemovedCoverage.purge_after <= cutoff))
+            expire_coverage(db, cutoff)
 
 
 def purge_contract(db, contract, entry, instant):
-    """Caller holds the contract lock; keep the entire purge in its transaction."""
+    """Caller holds the catalogue and contract locks throughout the purge."""
+    from .work_orders import expire_contract_items
+
     cid = contract.id
     chargers = select(Charger.id).where(Charger.contract_id == cid)
     reports = select(Report.id).where(Report.charger_id.in_(chargers))
     removed_reports = select(DeletedReport.id).where(DeletedReport.charger_id.in_(chargers))
+    # Freeze route points while the original chargers are still available.
+    expire_contract_items(db, cid, entry.deleted_by, instant.isoformat())
     job = db.get(Intervention, cid)
     if job is not None:
-        from .work_orders import expire_intervention_items
-
-        expire_intervention_items(db, cid, entry.deleted_by, instant.isoformat())
         link = db.get(CoverageTrashLink, cid)
         if link:
-            membership = db.get(RemovedCoverage, (link.contract_id, link.station_id))
-            if membership and membership.purge_after <= instant.isoformat():
-                db.delete(membership)
+            expire_coverage(db, instant.isoformat(), link)
         db.add(DeletedIntervention(id=cid, reference=contract.name))
         db.delete(job)
         db.flush()
@@ -170,20 +191,15 @@ def purge_expired(factory, instant=None, only_contract=None):
     # Keep each contract in its own transaction. SKIP LOCKED makes multiple API
     # workers safe, and a busy contract can be retried on the next minute's sweep.
     with factory() as db:
-        query = select(ContractTrash.contract_id, Intervention.kind).outerjoin(
-            Intervention, Intervention.id == ContractTrash.contract_id
-        ).where(
-            ContractTrash.purge_after <= instant.isoformat()
-        )
+        query = select(ContractTrash.contract_id).where(ContractTrash.purge_after <= instant.isoformat())
         if only_contract is not None:
             query = query.where(ContractTrash.contract_id == only_contract)
-        scopes = db.execute(query).all()
+        scopes = db.scalars(query).all()
     count = 0
-    for cid, intervention_kind in scopes:
+    for cid in scopes:
         with factory() as db:
             # Use the same lock order as planning, closure and coverage recovery.
-            if intervention_kind:
-                lock_catalogue(db)
+            lock_catalogue(db)
             contract = db.scalar(
                 select(Contract)
                 .where(Contract.id == cid)

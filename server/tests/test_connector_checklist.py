@@ -11,6 +11,8 @@ from pypdf import PdfReader
 from app.checklist import for_charger, connector_names
 from app.main import TEMPLATE
 from app.models import Charger
+from test_admin_cli import command
+from test_station_catalogue import station_import, station_sheet
 from test_workflow import setup, upload, answers, add_signature
 
 CASES = json.loads(
@@ -32,6 +34,61 @@ def test_shared_connector_cases(case):
     assert [i["id"] for i in items[:count]] == [f"CARG.01.{n:02d}" for n in range(1, count + 1)]
     if "labels" in case:
         assert [i["label"] for i in items[:count]] == case["labels"]
+
+
+@pytest.mark.parametrize("configuration", ["2 x CCS2 x 2", "2×3x T2", "CCS2 x3 ×2"])
+def test_repeated_connector_counts_rejected_on_write_only(configuration):
+    assert connector_names(configuration)
+    with pytest.raises(ValueError, match="uma só vez"):
+        connector_names(configuration, reject_ambiguous=True)
+
+
+def test_ambiguous_connector_upload_and_legacy_draft(setup):
+    client, admin, contract, app = setup
+    desktop = {**admin, "X-Lem-Client-Platform": "windows"}
+    cid = contract["id"]
+    upload(client, admin, cid, True).raise_for_status()
+    charger = client.get(f"/api/contracts/{cid}/chargers", headers=admin).json()[0]
+    path = f"/api/stations/{charger['station_id']}"
+    ambiguous = "2 x CCS2 x 2"
+    data = station_sheet(["ID", "Tomadas"], [charger["external_id"], ambiguous])
+    mapping = {"sheet": "Stations", "columns": {"external_id": "ID", "connectors": "Tomadas"}}
+    preview = station_import(client, desktop, data, mapping=mapping).json()
+    assert preview["count"] == 0
+    error, = preview["errors"]
+    assert error["cell"] == "B2" and "uma só vez" in error["error"]
+    assert station_import(client, desktop, data, mapping=mapping, commit=True).status_code == 422
+    rejected = client.patch(path, headers=desktop, json={
+        "base_updated": charger["station_updated"], "fields": {"connectors": ambiguous},
+    })
+    assert rejected.status_code == 422 and "uma só vez" in rejected.text
+    with pytest.raises(ValueError, match="uma só vez"):
+        command(app, ["chargers", "update", cid, charger["id"], "--set", "connectors=" + ambiguous])
+
+    # The historical client expands the prefix once. Each emitted name is already
+    # one physical connector, even if its suffix resembles another multiplier.
+    with app.state.factory() as db:
+        row = db.get(Charger, charger["id"])
+        assert row.details == charger["details"]
+        row.details = {**row.details, "connectors": ambiguous}
+        db.commit()
+    rid = str(uuid.uuid4())
+    body = {"checklist_version": TEMPLATE["version"], "charger_id": charger["id"], "base_revision": 0,
+            "status": "draft", "payload": {"answers": {}}, "load_test_connectors": ["CCS2 x 2"] * 2}
+    saved = client.put("/api/reports/" + rid, headers=admin, json=body)
+    saved.raise_for_status()
+    frozen = saved.json()["template"]
+    assert frozen["load_test_connectors"] == body["load_test_connectors"]
+    assert [i["id"] for s in frozen["sections"] for i in s["items"] if i["id"].startswith("CARG.01.")] == [
+        "CARG.01.01", "CARG.01.02"]
+    current = client.get(f"/api/contracts/{cid}/chargers", headers=admin).json()[0]
+    client.patch(path, headers=desktop, json={
+        "base_updated": current["station_updated"], "fields": {"connectors": "2 x CCS2"},
+    }).raise_for_status()
+    assert client.get("/api/reports/" + rid, headers=admin).json()["template"] == frozen
+    assert client.put("/api/reports/" + str(uuid.uuid4()), headers=admin, json=body).status_code == 409
+    body["load_test_connectors"] = ["CCS", "CCS2"]
+    client.put("/api/reports/" + str(uuid.uuid4()), headers=admin, json=body).raise_for_status()
 
 
 def test_connector_tests_validate_independently_and_export_frozen_labels(setup):

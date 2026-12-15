@@ -11,7 +11,9 @@ from app.pdf_report import build_pdf
 from test_bug_regressions import _report, _png
 
 
-@pytest.mark.parametrize("value,limit", [("94", "94 kVA"), ("94 kVA", 0), (94, None)])
+@pytest.mark.parametrize("value,limit", [
+    ("94", "94 kVA"), ("94 kVA", 0), (94, None), ("94 kW", "94KW"), ("94 kW kVA", "94kW"),
+])
 def test_pdf_power_units_and_clean_evidence_labels(value, limit):
     report = _report()
     report["snapshot"]["charger"].update(
@@ -22,7 +24,7 @@ def test_pdf_power_units_and_clean_evidence_labels(value, limit):
     )
     text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf)).pages)
     assert "Potência 94 kVA" in text
-    assert "kVA kVA" not in text and "Unidade" not in text
+    assert "kVA kVA" not in text and "kW" not in text and "Unidade" not in text
     if limit is not None:
         expected = "0 kVA" if limit == 0 else "94 kVA"
         assert "Limitação de potência " + expected in text

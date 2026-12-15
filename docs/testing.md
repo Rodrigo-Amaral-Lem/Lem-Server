@@ -127,7 +127,9 @@ changing the shared layout, painting bridges, fonts or Qt runtime version.
 
 `test_report_corrections.py` checks desktop/admin/editor gates, cloned signature links, lost-response
 retries, competing corrections, invalid answers/dates, cancellation racing commit, original deletion
-racing copy creation, rollback after source deletion, retention and purge. `test_download_devices.py`
+racing copy creation, rollback after source deletion, retention and purge. It also checks that
+editing the first photograph preserves the order in the API, PDF and bundled JSON.
+`test_download_devices.py`
 uses a real loopback HTTP server with four clients receiving the same 16-MiB original; two close
 their sockets early and resume with ranges. It verifies digests, one shared BLOB read, released
 connections/handles and cache eviction/failure recovery. Timings from this test are local transport
@@ -176,6 +178,10 @@ Exercise `test_work_routes.py` against SQLite and isolated PostgreSQL with synth
 
 ## Checklist v8 and recovery deadlines
 
+The preventive purge cases in `test_trip_time_and_recovery.py` cover restoration before the
+30-day deadline, expiry, explicit purge, notifications and startup repair. Check that the closed
+report and photograph for another contract at the same PCVE remain available.
+
 Run `server/tests/test_trip_time_and_recovery.py` for v7 corrections, the two new millisecond readings, PDF and ZIP contents, and retention. Cases include the exact 48-hour and 14-day limits, preventive reimport, stale removal retries after recovery, a separately deleted job whose corrective coverage is removed, and simultaneous closure/deletion. Permanent commissioning expiry resolves a pending visit on SQLite and PostgreSQL. The PostgreSQL deadline case holds an intervention row lock while recovery waits. Run `test_form_evolution.py` with the App migration projection for cross-component parity.
 
 `test_evidence_downloads.py` checks that a busy upload does not consume the second body, a closed
@@ -205,6 +211,12 @@ UI changes require actual Android emulator
 screenshots and touch exercises, including portrait, landscape and narrow layouts; offscreen tests
 alone do not satisfy the user's instruction. Keep per-run evidence in ongoing_work.
 
+Run `test_contract_excel.py` with SQLite and PostgreSQL for concurrent edits between preview
+and confirmation, corrective creation retries, removal after expiry, recovery and legacy
+power values. Include `test_connector_checklist.py`, `test_station_catalogue.py` and
+`test_pdf_presentation.py` for repeated connector counts, partial workbooks, ambiguous
+operator headers and kVA in historical reports and exports.
+
 The `test_contract_notes.py` suite covers membership-scoped Excel instructions, old sheets,
 standalone catalogue imports, assigned readers, Android administrator writes, concurrent edits,
 lost acknowledgements and detachment. It uses generated workbooks and disposable SQLite data.
@@ -221,6 +233,8 @@ a replacement order after cancellation. Run with the disposable PostgreSQL fixtu
 `server/tests/test_field_handoffs.py` closes corrective and commissioning return visits while
 preserving the previous draft and photograph. It also checks owner eligibility for the exact
 visit, successful same-crew transfers and concurrent individual handoffs on both databases.
+After a customer edit, the next visit and the catalogue must show the new name while
+the previous visit and its saved report retain the original one.
 
 ## Report, visit and import integrity
 

@@ -419,15 +419,88 @@ def test_commissioning_purge_resolves_a_started_order(request, backend, monkeypa
     assert api.get(report, headers=headers).status_code == 404
 
 
-def test_startup_repairs_a_legacy_purged_intervention_order(setup, monkeypatch):
+@pytest.mark.parametrize("backend", ["setup", "postgres_setup"])
+@pytest.mark.parametrize("forced", [False, True])
+def test_preventive_purge_resolves_only_visits_in_that_contract(request, backend, forced, monkeypatch):
+    from app import work_orders
+    from test_admin_cli import command
+
+    api, admin, contract, app = request.getfixturevalue(backend)
+    technician, crew = account(api, admin, "field-shift")
+    cid = contract["id"]
+    ok(upload(api, admin, cid, True, xlsx(("Âncora-01", "Praça-02"))))
+    first, second = ok(api.get(f"/api/contracts/{cid}/chargers", headers=admin))
+    other = ok(api.post("/api/contracts", headers=admin, json={
+        "company": "Âncora / Field", "year": 2026, "semester": 2, "kind": "MP",
+    }))
+    shared = station(api, admin, other)
+    assert shared["station_id"] in {first["station_id"], second["station_id"]}
+    today = work_orders.lisbon_now().date().isoformat()
+    oid = str(uuid4())
+    ok(api.put(f"/api/work-orders/{oid}", headers=admin, json={
+        "id": oid, "revision": 0, "start": today, "due": today, "technicians": [technician],
+        "targets": [first["id"], second["id"], shared["id"]],
+    }))
+
+    def listing():
+        order, = ok(api.get("/api/work-orders", headers=crew))["orders"]
+        return order
+
+    # One site has independent work under two contracts. Closing the other
+    # visit must leave its original report and photograph available throughout.
+    report, photo, image = create_report(api, admin, shared["id"], closed=True)
+    original = ok(api.get(report, headers=crew))
+    draft, draft_photo, evidence = create_report(api, admin, first["id"])
+    before = listing()
+    assert [item["state"] for item in before["items"]] == ["pending", "pending", "closed"]
+    path = f"/api/contracts/{cid}"
+    confirmation = {"confirmation": "APAGAR"}
+    deleted = ok(api.post(path + "/trash", headers=admin, json=confirmation))
+    deadline = datetime.fromisoformat(deleted["purge_after"])
+    assert app.state.purge_expired_contracts(deadline - timedelta(microseconds=1)) == 0
+    assert listing()["revision"] == before["revision"]
+    ok(api.post(path + "/restore", headers=admin))
+    assert listing() == before
+    assert api.get(draft_photo, headers=admin).content == evidence
+
+    deleted = ok(api.post(path + "/trash", headers=admin, json=confirmation))
+    deadline = datetime.fromisoformat(deleted["purge_after"])
+    if forced:
+        monkeypatch.setattr("builtins.input", lambda _: "APAGAR")
+        command(app, ["contracts", "purge", cid])
+    else:
+        assert app.state.purge_expired_contracts(deadline) == 1
+    assert app.state.purge_expired_contracts(deadline) == 0
+    result = listing()
+    assert result["revision"] == before["revision"] + 2
+    assert result["completed"] == result["items"][0]["resolved_at"]
+    if not forced:
+        assert result["completed"] == deadline.isoformat()
+    for visit in result["items"][:2]:
+        assert visit["state"] == "invalid" and not visit["available"]
+        assert visit["note"] == "Contrato de manutenção preventiva eliminado definitivamente."
+    assert result["items"][2] == before["items"][2]
+    assert api.get(draft, headers=admin).status_code == 404
+    assert ok(api.get(report, headers=crew)) == original
+    assert api.get(photo, headers=crew).content == image
+    notices = ok(api.get(f"/api/work-order-notices/{uuid4()}", headers=admin))
+    assert sorted(n["kind"] for n in notices) == ["completed", "invalid", "invalid"]
+
+
+@pytest.mark.parametrize("kind", ["commissioning", "preventive"])
+def test_startup_repairs_a_legacy_purged_order(setup, monkeypatch, kind):
     from app import work_orders
     from app.main import create_app
     from app.models import DataMigration
     from fastapi.testclient import TestClient
 
     api, headers, contract, app = setup
-    target, job = intervention(api, headers, station(api, headers, contract), "commissioning")
-    technician, _ = account(api, headers, "legacy-commissioning")
+    charger = station(api, headers, contract)
+    if kind == "preventive":
+        target, job = charger["id"], f"/api/contracts/{contract['id']}"
+    else:
+        target, job = intervention(api, headers, charger, kind)
+    technician, _ = account(api, headers, "legacy-field")
     order = str(uuid4())
     day = work_orders.lisbon_now().date().isoformat()
     plan = {"id": order, "revision": 0, "start": day, "due": day,
@@ -435,11 +508,11 @@ def test_startup_repairs_a_legacy_purged_intervention_order(setup, monkeypatch):
     ok(api.put(f"/api/work-orders/{order}", headers=headers, json=plan))
     deleted = ok(api.post(job + "/trash", headers=headers, json={"confirmation": "APAGAR"}))
     with monkeypatch.context() as old_purge:
-        old_purge.setattr(work_orders, "expire_intervention_items", lambda *args: None)
+        old_purge.setattr(work_orders, "expire_contract_items", lambda *args: None)
         assert app.state.purge_expired_contracts(datetime.fromisoformat(deleted["purge_after"])) == 1
     factory = app.state.factory
     with factory.begin() as db:
-        db.delete(db.get(DataMigration, "purged-intervention-work-items-v1"))
+        db.delete(db.get(DataMigration, "purged-contract-work-items-v2"))
     assert ok(api.get("/api/work-orders", headers=headers))["orders"][0]["items"][0]["state"] == "pending"
     database_url = str(factory.kw["bind"].url)
     with TestClient(create_app(database_url, bootstrap=False), headers=dict(api.headers)) as upgraded:

@@ -101,7 +101,7 @@ are enabled only when `LEM_API_DOCS=1`.
 | GET `/api/stations/{sid}/reports` | Readable report summaries for a visible PCVE, including reports granted through individual work-order visits. IDs currently held for 14-day recovery are excluded. Trash and correction visibility follow report access rules. |
 | DELETE `/api/contracts/{cid}/chargers/{charger_id}` | Administrator removes the preventive ID for 14 days. Repeating removal preserves the deadline. During this period its reports are hidden |
 | POST `/api/stations/import`; PATCH `/api/stations/{sid}` | Desktop administrator Excel preview and atomic import, or revision-checked edit |
-| GET `/api/companies/{company}/import-profile` | Saved mapping |
+| GET `/api/companies/{company}/import-profile` | Saved mapping for administrators. Percent-encode the company name, including any slash as `%2F`. |
 | POST `/api/imports/analyse`, `/api/contracts/{cid}/import` | Excel analysis, preview and atomic import |
 | GET `/api/reports/{rid}/exists`, `/api/reports/{rid}` | Creation retry probe / full report |
 | PUT `/api/reports/{rid}` | Revision-checked create/update/close |
@@ -132,6 +132,10 @@ or `GET /api/corrective-contracts/{cid}/ids.xlsx`. Both return an importable Sta
 with literal identifiers. Preventive workbooks also include membership notes. Incomplete
 historical records can use the flexible ID header.
 
+Workbook analysis includes all columns in the first row and in the recommended header, up
+to the workbook limit of 256 columns. Other sample rows show up to 60 columns. Use the
+header or the recommended mapping to include later fields when reimporting an edited export.
+
 Use `POST /api/contracts/{cid}/import` or `POST /api/corrective-contracts/{cid}/import`
 with multipart `file` and JSON-encoded `mapping`. A nonblank `mapping.current_operator`
 overrides the operator on all imported rows. Preview first, then send `commit=true`
@@ -139,6 +143,13 @@ and reuse the returned `operation_id` for retries of that same import. Creating 
 contract via PUT takes the optional `current_operator` as a separate form field.
 Reimport updates shared station details by ID and preserves existing reports, omitted IDs
 and verified identification fields. Corrective coverage requires existing stations.
+
+Corrective creation stores the digest of the contract fields and parsed rows, including
+the effective operator, in `corrective_creation_receipts`. A conflicting PUT with the same
+ID returns HTTP 409. For contracts created before receipts, only an unchanged contract
+and ID list with no station edits can be replayed. A removed member must be restored
+before import. Expiry advances the membership revision so an old removal cannot detach
+the newly imported member.
 
 ## Station catalogue
 
@@ -149,6 +160,13 @@ accepts `base_updated` and a map of changed fields. The server returns 409 when 
 has advanced the revision.
 
 Station and contract imports run the same Excel parser and merge into the same station records.
+Both `power` and `power_limit` use kVA. Older kW headers and suffixes are accepted as
+mislabelled kVA values. Startup migration `station-power-kva-v1` updates affected stations
+and their revisions once. Historical report responses and new exports use corrected units
+while the stored report snapshots and original Excel source cells remain intact.
+Older partial imports can also contain additional power columns in Portuguese or English.
+These stay separate from the official fields. When the corrected label is already in use,
+the server and offline client append a number such as ` · 2` to preserve both values.
 The parser extracts **Notas** before constructing station details and raw source fields. Contract
 import stores it in `contract_charger_notes`, keyed by the membership UUID. Contract listings
 return `contract_notes` and `notes_revision`. A missing note has revision zero. A changed text,
@@ -271,6 +289,9 @@ Report responses and catalogue summaries expose a public `identifier` in the for
 start and finish separately. PDF and ZIP download headers use the identifier with UTF-8
 filename support. The archive contains the equally named PDF and JSON and groups original
 media by checkpoint. Media filenames share the identifier and add the evidence UUID.
+The photo list and exports use creation time followed by evidence ID. A rotation or crop
+submitted with `replaces_id` inherits the original creation time. The audit records the
+replacement when it occurs.
 UUIDs address reports and evidence in the API and storage.
 [Naming rules](../../Common/docs/report-contract.md#public-report-identifiers-and-export-names)
 
@@ -329,6 +350,10 @@ retains its result, actor and time.
 
 The report service represents each intervention by a single-member access scope. Its scope and report target share the intervention UUID. Clients include `X-Lem-Work-Orders: 1` on `GET /api/contracts` to receive intervention scopes. Each such row has an `intervention` object and appears in the intervention menus. The default catalogue lists ordinary contracts. The optional commercial contract is stored independently. Existing membership notes, scoped work-order grants, evidence, closure and corrections apply to the intervention's report. The database catalogue lock serializes creation, planning and the first report claim. For both types, the order grants the assigned crew access to the visit. New reports and closure must wait until the order starts, including closure of an existing directly shared draft.
 
+For corrective work, the intervention catalogue and new visits use the customer
+and name from the current commercial contract. Existing visits and saved report
+snapshots retain the customer recorded when they were created.
+
 The early-write response is HTTP 409 with `reason = "work_order_not_started"` and the existing Portuguese message in `detail`. The client can recheck this condition using the same report UUID. A resolved visit's draft remains bound to that visit. The active-report guard and intervention catalogue consider the current draft or closed report for the job.
 
 When an individually assigned technician owns the current draft, the administrator's intervention catalogue includes `handoff` with `report_id` and `base_revision`. Send it with `previous` and the new `technician` to `PUT /api/interventions/{uuid}/share`. An accepted handoff changes the owner and individual grant in one transaction, advances the report revision, and records the ownership change. A stale request preserves both the assignment and the draft.
@@ -365,6 +390,13 @@ Include `work_item_id` on the first and subsequent PUTs from an order. The serve
 Recovery drafts include `work_item_recovery: true` in report and membership summaries. The owner picker and transfer endpoint evaluate the exact report grant. A scoped technician can receive a recovery draft from their original assigned visit. An independent full grant also gives access. Transfers leave the recovery draft read-only and bound to that same visit.
 
 Both the global station catalogue and contract Excel previews return an `operation_id`. Send that ID, the same workbook and the same mapping when confirming or retrying. The server writes the receipt and changes in one transaction. If a confirmation response is lost, a retry returns the original counters and preserves subsequent station and contract-note edits. Reusing an ID with a different workbook or mapping returns HTTP 409. A fresh preview starts a separate import, even for an identical workbook.
+
+Treat the preview ID as opaque. [import_confirmation.py](../server/app/import_confirmation.py)
+binds a UUIDv8 to the destination, workbook digest, mapping, writable station values,
+membership state and relevant note revisions. After looking up an existing receipt, the server
+checks the first confirmation under the catalogue lock. A mismatch returns HTTP 409 and
+requires a fresh preview. Direct imports that omit this ID and older random preview IDs
+remain accepted without the first-confirmation conflict check.
 
 Older clients can still confirm without an operation ID. Each such request can apply the import again. Update the server before distributing a client that requires an operation ID for global imports. Both import paths report invalid connector cells during preview and reject the batch at commit.
 

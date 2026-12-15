@@ -43,7 +43,22 @@ def connector_text(value):
     return re.sub(r"\bMennekes\s+(?:Type|Tipo)\s*2\b", "AC Type 2", value, flags=re.I)
 
 
-def connector_names(value):
+def connector_alias(text):
+    """Normalize one expanded name without interpreting any counts a second time."""
+    name = " ".join(text.split())
+    key = re.sub(r"[^A-Z0-9]", "", name.upper())
+    return ALIASES.get(key, name)
+
+
+_PREFIX = re.compile(r"(\d+)\s*[x×]\s*(.+)", re.I)
+_SUFFIX = re.compile(r"(.+?)\s*[x×]\s*(\d+)", re.I)
+
+
+def connector_names(value, *, reject_ambiguous=False):
+    """Expand once to match the client, including on historical station records.
+
+    New catalogue writes must reject a second multiplier, even on the same side.
+    """
     raw = value if isinstance(value, list) else [value]
     result = []
     for entry in raw:
@@ -56,20 +71,21 @@ def connector_names(value):
             if not text or text.upper() in ("NA", "N/A", "NÃO INDICADO", "-"):
                 continue
             count = 1
-            prefix = re.fullmatch(r"(\d+)\s*[x×]\s*(.+)", text, re.I)
-            suffix = re.fullmatch(r"(.+?)\s*[x×]\s*(\d+)", text, re.I)
+            prefix = _PREFIX.fullmatch(text)
+            suffix = _SUFFIX.fullmatch(text)
             if prefix:
                 count, text = int(prefix[1]), prefix[2].strip()
             elif suffix:
                 text, count = suffix[1].strip(), int(suffix[2])
+            if reject_ambiguous and (prefix or suffix) and (_PREFIX.fullmatch(text) or _SUFFIX.fullmatch(text)):
+                raise ValueError("Indique a quantidade uma só vez por conector, por exemplo 2 x CCS2.")
             if text.upper() in ("NA", "N/A", "NÃO INDICADO", "-"):
                 continue
             if not 1 <= count <= 64 or len(result) + count > 64 or len(text) > 80:
                 raise ValueError("Configuração de conectores inválida (máximo 64 conectores).")
             if not re.search(r"[A-Za-z]", text):
                 raise ValueError("Tipo de conector inválido.")
-            key = re.sub(r"[^A-Z0-9]", "", text.upper())
-            text = ALIASES.get(key, text)
+            text = connector_alias(text)
             # Repeated unknown types use the spelling of their first occurrence.
             text = next((x for x in result if x.casefold() == text.casefold()), text)
             result.extend([text] * count)

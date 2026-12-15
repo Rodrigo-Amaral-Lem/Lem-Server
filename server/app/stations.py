@@ -8,7 +8,7 @@ from sqlalchemy import select, update
 from .checklist import connector_names, connector_text
 from .import_profiles import (
     COORDINATE_LIMITS, FIELDS, clean_station_details, is_contract_notes, obsolete_station_field,
-    station_coordinate_text,
+    normalize_station_power, station_coordinate_text,
 )
 from .models import Station, StationCatalogueLock, Charger, now
 from .measurements import not_applicable
@@ -52,7 +52,7 @@ def merge_import(station, incoming):
     # Once confirmed by a technician, a stale workbook must not undo the correction.
     verified = station.verified_fields or {}
     details = station.details or {}
-    merged = {**details, **{key: value for key, value in incoming.items() if key not in verified}}
+    merged = normalize_station_power({**details, **{key: value for key, value in incoming.items() if key not in verified}})
     if merged != details:
         station.details = merged
         station.updated = now()
@@ -61,7 +61,7 @@ def merge_import(station, incoming):
 def edit_station(station, base_updated, edits, actor_id):
     details = station.details or {}
     changes = {}
-    for field, raw in edits.items():
+    for field, raw in normalize_station_power(edits).items():
         if obsolete_station_field(field) or is_contract_notes(field):
             if not raw.strip():
                 continue  # Older clients may submit empty legacy fields.
@@ -75,7 +75,7 @@ def edit_station(station, base_updated, edits, actor_id):
             value = station_coordinate_text(field, value)
         if field == "connectors":
             value = connector_text(value)
-            connector_names(value)
+            connector_names(value, reject_ambiguous=True)
         if details.get(field) != value:
             changes[field] = value
     if not changes:

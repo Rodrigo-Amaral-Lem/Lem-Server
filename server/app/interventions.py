@@ -15,6 +15,7 @@ from .import_profiles import normalize_contract_notes
 from .importer import cell_text, workbook, current_operator, parse
 from .import_profiles import recommended
 from .models import (Assignment, Charger, Contract, ContractChargerNote, CorrectiveContract, CorrectiveCoverage,
+                     CorrectiveCreationReceipt,
                      Intervention, Report, Station, User, set_contract_notes, RemovedCoverage,
                      ContractTrash, CoverageTrashLink, DeletedIntervention, MembershipRevision)
 from .contract_trash import MEMBERSHIP_RETENTION, advance_membership_revision, check_membership_revision, utc_now
@@ -105,28 +106,55 @@ def corrective_sheet(data, operator=""):
 def coverage_stations(db, records):
     """Corrective membership always refers to an existing catalogue station."""
     stations = stations_for_import(db, records)
-    for index, record in enumerate(records, 2):
+    for record in records:
         identifier = record["external_id"]
         if identifier not in stations:
-            line = record.get("line", index)
+            line = record["line"]
             raise HTTPException(422, f"Linha {line}: o ID {identifier} não existe na base de PCVEs.")
     return stations
 
 
+def check_removed_coverage(db, key, records, stations):
+    """Return worksheet locations for the IDs that require explicit recovery."""
+    removed = dict(db.execute(select(RemovedCoverage.station_id, RemovedCoverage.purge_after)
+                              .where(RemovedCoverage.contract_id == key)).all())
+    now = utc_now().isoformat()
+    errors = []
+    for record in records:
+        identifier = record["external_id"]
+        deadline = removed.get(stations[identifier].id)
+        if deadline:
+            message = ("ID retirado. Escolha Recuperar antes de importar." if deadline > now else
+                       "O prazo de recuperação terminou. Aguarde a limpeza e repita a importação.")
+            errors.append({"row": record["line"], "id": identifier, "error": message})
+    return errors
+
+
 def merge_coverage(db, key, records, stations):
+    # Removal also hides interventions. Only explicit recovery restores their reports.
+    errors = check_removed_coverage(db, key, records, stations)
+    if errors:
+        first = errors[0]
+        raise HTTPException(409, f"Linha {first['row']} ({first['id']}): {first['error']}")
     members = set(db.scalars(select(CorrectiveCoverage.station_id).where(CorrectiveCoverage.contract_id == key)))
-    removed = set(db.scalars(select(RemovedCoverage.station_id).where(RemovedCoverage.contract_id == key)))
     created = 0
     for record in records:
         station = stations[record["external_id"]]
-        if station.id in removed:
-            # Removal also hides interventions. Only explicit recovery restores their reports.
-            raise HTTPException(409, f"Recupere primeiro o ID retirado {station.external_id}.")
         if station.id not in members:
             db.add(CorrectiveCoverage(contract_id=key, station_id=station.id))
             created += 1
         merge_import(station, record["details"])
     return {"created": created, "updated": len(records) - created}
+
+
+def creation_digest(company, title, start, end, records):
+    """Hash the effective input, ignoring workbook timestamps, row order and formatting."""
+    digest = hashlib.sha256()
+    digest.update(json.dumps([company, title, start.isoformat(), end.isoformat()]).encode("utf-8"))
+    for record in sorted(records, key=lambda row: row["external_id"]):
+        fields = [record["external_id"], record["details"]]
+        digest.update(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def check_dates(start, end, today):
@@ -230,14 +258,20 @@ def register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, 
         if result["errors"] or not result["records"]:
             raise HTTPException(422, "Corrija os dados dos IDs no Excel antes de criar o contrato.")
         records = result["records"]
+        digest = creation_digest(company, title, start, end, records)
         lock_catalogue(db)
         stations = coverage_stations(db, records)
         key = str(cid)
         ids = {station.id for station in stations.values()}
         previous = db.get(CorrectiveContract, key)
         if previous:
+            receipt = db.get(CorrectiveCreationReceipt, key)
+            # A pre-upgrade request can be recognized by its contract and IDs
+            # alone only if it proposes no catalogue writes. Never replay a
+            # spreadsheet against newer station values to reconstruct a receipt.
+            matches = receipt.digest == digest if receipt else not any(row["details"] for row in records)
             members = set(db.scalars(select(CorrectiveCoverage.station_id).where(CorrectiveCoverage.contract_id == key)))
-            if (previous.name, previous.company, previous.start, previous.end, members) == (
+            if matches and (previous.name, previous.company, previous.start, previous.end, members) == (
                     title, company, start.isoformat(), end.isoformat(), ids):
                 return {**contract_data(previous), "count": len(ids)}
             raise HTTPException(409, "Este pedido já criou outro contrato. Atualize a lista.")
@@ -247,6 +281,7 @@ def register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, 
         contract = CorrectiveContract(id=key, company=company, name=title, start=start.isoformat(), end=end.isoformat())
         db.add(contract)
         db.flush()
+        db.add(CorrectiveCreationReceipt(contract_id=key, digest=digest))
         merge_coverage(db, key, records, stations)
         audit(db, u, "corrective-contract.create", key)
         db.commit()

@@ -166,28 +166,37 @@ def accept_closure(db, charger, report_id, actor, timestamp):
         finish_if_ready(db, order, timestamp)
 
 
-def expire_intervention_items(db, target, actor_id, timestamp):
-    """Resolve planned visits in the same transaction that purges their request."""
-    items = list(db.scalars(select(WorkItem).where(
-        WorkItem.target == target, WorkItem.kind.in_(INTERVENTION_KINDS), WorkItem.state == "pending",
+def expire_contract_items(db, contract_id, actor_id, timestamp):
+    """Resolve pending visits only when the whole contract or request is gone."""
+    items = db.scalars(select(WorkItem).where(
+        WorkItem.contract_id == contract_id, WorkItem.kind.in_(WORK_ITEM_KINDS), WorkItem.state == "pending",
         ~WorkItem.order_id.in_(select(WorkOrderCancellation.order_id)),
-    )))
+    )).all()
+    local_day = datetime.fromisoformat(timestamp).astimezone(ZoneInfo("Europe/Lisbon")).date().isoformat()
+    affected = {}
     for item in items:
         order = db.get(WorkOrder, item.order_id)
-        local_day = datetime.fromisoformat(timestamp).astimezone(ZoneInfo("Europe/Lisbon")).date().isoformat()
+        affected[order.id] = order
         item.resolved_before_start = not has_started(order, local_day)
         item.state = "invalid"
-        item.note = "Pedido de intervenção eliminado definitivamente."
+        if item.kind == "preventive":
+            item.note = "Contrato de manutenção preventiva eliminado definitivamente."
+        else:
+            item.note = "Pedido de intervenção eliminado definitivamente."
         item.resolved_by, item.resolved_at = actor_id, timestamp
         routing.freeze_result(db, order, item)
         order.revision += 1
         notice(db, order, order.followers, "invalid", f"{item.external_id}: {item.note}")
-        finish_if_ready(db, order, timestamp)
+    # One contract can cover several visits on the same order. Startup repair
+    # may also find a later visit already completed by the crew.
+    for order in affected.values():
+        last_result = max((i.resolved_at for i in order.items if i.resolved_at), key=datetime.fromisoformat)
+        finish_if_ready(db, order, last_result)
 
 
-def recover_purged_intervention_items(factory):
-    """Repair pending visits left behind by the old intervention purge."""
-    migration = "purged-intervention-work-items-v1"
+def recover_purged_work_items(factory):
+    """Repair stranded visits only when there is proof of permanent deletion."""
+    migration = "purged-contract-work-items-v2"
     with factory() as db:
         if db.get(DataMigration, migration):
             return
@@ -195,14 +204,23 @@ def recover_purged_intervention_items(factory):
         lock_catalogue(db)
         if db.get(DataMigration, migration):
             return
-        targets = db.scalars(select(DeletedIntervention.id)
-                            .join(WorkItem, WorkItem.target == DeletedIntervention.id)
-                            .where(WorkItem.state == "pending", WorkItem.kind.in_(INTERVENTION_KINDS))
-                            .distinct())
-        for target in list(targets):
-            purge = db.scalar(select(Audit).where(Audit.target == target, Audit.action == "contract.purge")
-                              .order_by(Audit.created.desc()).limit(1))
-            expire_intervention_items(db, target, purge.user_id if purge else None, purge.created if purge else now())
+        # A trashed contract and a detached charger can still return. Neither
+        # qualifies for repair, even if an old record refers to the same ID.
+        missing = select(WorkItem.contract_id).where(
+            WorkItem.state == "pending", WorkItem.kind.in_(WORK_ITEM_KINDS),
+            ~WorkItem.contract_id.in_(select(Contract.id)),
+        )
+        purges = db.execute(
+            select(Audit.target, Audit.user_id, Audit.created)
+            .where(Audit.action == "contract.purge", Audit.target.in_(missing))
+            .order_by(Audit.created.desc())
+        ).all()
+        for contract_id, actor_id, timestamp in purges:
+            expire_contract_items(db, contract_id, actor_id, timestamp)
+        # Older intervention imports may have a tombstone without an audit entry.
+        db.flush()
+        for target in db.scalars(select(DeletedIntervention.id).where(DeletedIntervention.id.in_(missing))).all():
+            expire_contract_items(db, target, None, now())
         db.add(DataMigration(name=migration))
 
 
@@ -237,12 +255,14 @@ def available(db):
     closed = select(Report.id).where(Report.charger_id == Charger.id, Report.status == "closed").exists()
     planned = select(WorkItem.id).where(WorkItem.target == Charger.id,
                                         WorkItem.state == "pending").exists()
+    # Snapshot the current commercial name and customer together for each new visit.
+    company = func.coalesce(CorrectiveContract.company, Contract.company).label("company")
     return (select(Charger.id, Charger.contract_id, Charger.station_id, Charger.external_id,
                    case((Intervention.id.is_(None), Contract.name),
                         (Intervention.kind == "corrective",
                          func.coalesce(CorrectiveContract.name, "Sem contrato"))).label("name"),
                    func.coalesce(Intervention.kind, "preventive").label("kind"), Contract.name.label("reference"),
-                   Contract.company).join(Contract, Contract.id == Charger.contract_id)
+                   company).join(Contract, Contract.id == Charger.contract_id)
             .outerjoin(Intervention, Intervention.id == Charger.id)
             .outerjoin(CorrectiveContract, CorrectiveContract.id == Intervention.corrective_contract_id)
             .where(Intervention.id.is_(None) | Intervention.kind.in_(INTERVENTION_KINDS))

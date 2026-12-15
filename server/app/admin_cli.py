@@ -46,7 +46,7 @@ from . import account_identity, entra_cli, work_orders
 from .models import AuthInstallation, EntraIdentity
 from .security import hash_password
 from .contract_trash import RETENTION, utc_now, purge_contract
-from .checklist import for_charger
+from .checklist import connector_names
 from .corrections import lock_charger, lock_report_users
 
 ACTIVE = ("admin", "tech")
@@ -341,6 +341,9 @@ def contract_commands(db, args, factory):
             + "]"
         )
         db.rollback()
+    if args.action == "purge":
+        # A permanent purge can also finish a visit. Lock in the planner's order.
+        lock_catalogue(db)
     c = active_contract(db, args.contract, allow_trash=True)
     entry = db.get(ContractTrash, c.id)
     if args.action == "trash":
@@ -592,11 +595,8 @@ def charger_commands(db, args):
         and all(isinstance(x, str) for x in merged["connectors"])
     ):
         raise ValueError("connectors deve ser texto ou lista de textos")
-    # Validate connector configuration without importing the API/bootstrap module.
-    shared = Path(__file__).resolve().parents[2] / "shared/checklist-v1.json"
-    if not shared.exists():
-        shared = Path(__file__).resolve().parents[2].parent / "shared/checklist-v1.json"
-    for_charger(json.loads(shared.read_text(encoding="utf-8")), merged)
+    # Other maintenance edits may leave a historical configuration unchanged.
+    connector_names(merged.get("connectors"), reject_ambiguous="connectors" in details)
     lock_catalogue(db)
     charger.details = merged
     audit(db, "charger." + args.action, charger.id)

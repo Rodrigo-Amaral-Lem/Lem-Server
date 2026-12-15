@@ -13,7 +13,7 @@ from .report_naming import report_identifier
 
 def power_value(value):
     text = "" if value is None else str(value).strip()
-    text = re.sub(r"\s*kVA\s*$", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<=\d)(?:\s*k(?:w|va))+$", "", text, flags=re.IGNORECASE)
     return text + " kVA" if text else ""
 
 

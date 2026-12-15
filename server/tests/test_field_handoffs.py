@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from app import work_orders
 from app.models import OwnershipTransfer
+from test_interventions import import_contract, today
 from test_postgres_branding import postgres_setup
 from test_report_corrections import body as correction_body
 from test_visit_sync_integrity import backend, plan, report
@@ -172,6 +173,39 @@ def test_return_visit_preserves_old_draft_and_finishes_new_report(field, kind):
     assert recovered["work_item_id"] == old_item and recovered["work_item_recovery"]
     assert recovered["payload"]["answers"]["FIN.03"]["notes"] == OBSERVATION
     assert api.get(photo, headers=first).content == original
+
+
+def test_corrective_return_visit_uses_edited_customer(field, today):
+    api, admin, charger, _ = field
+    first_id, first = account(api, admin, "outbound")
+    second_id, second = account(api, admin, "return-crew")
+    day = today.isoformat()
+    coverage = ok(import_contract(api, admin, [charger["external_id"]], start=day, end=day))
+    target, path = intervention(api, admin, charger, "corrective", first_id)
+    outbound, old_item, _ = plan(api, admin, [first_id], target)
+    old_path = f"/api/reports/{uuid4()}"
+    old_report = ok(api.put(old_path, headers=first, json=draft_body(target, old_item)))
+    mark_impeded(api, outbound, old_item, first)
+
+    customer = "Ação São João / South"
+    edited = ok(api.put(f"/api/corrective-contracts/{coverage['id']}/details", headers=admin, json={
+        **coverage, "previous": coverage, "company": customer, "name": "Assistência South",
+    }))
+    ok(api.put(path + "/share", headers=admin, json={"previous": first_id, "technician": second_id}))
+    _, new_item, _ = plan(api, admin, [second_id], target)
+    new_report = ok(api.put(f"/api/reports/{uuid4()}", headers=second, json=draft_body(target, new_item)))
+
+    old_order, = ok(api.get("/api/work-orders", headers=first))["orders"]
+    old_visit, = old_order["items"]
+    assert (old_visit["contract"], old_visit["client"]) == (coverage["name"], coverage["company"])
+    assert ok(api.get(old_path, headers=first))["snapshot"] == old_report["snapshot"]
+
+    new_order, = ok(api.get("/api/work-orders", headers=second))["orders"]
+    new_visit, = new_order["items"]
+    scope, = ok(api.get("/api/contracts", headers=second))
+    assert scope["intervention"]["contract"] == new_report["snapshot"]["contract"] == edited
+    assert (new_visit["contract"], new_visit["client"]) == (edited["name"], customer)
+    assert scope["company"] == customer
 
 
 @pytest.mark.parametrize("kind", ["corrective", "commissioning"])
