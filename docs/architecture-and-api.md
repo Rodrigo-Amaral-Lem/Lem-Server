@@ -125,6 +125,21 @@ An edit preserves the contract ID, assignments, PCVE memberships and stored repo
 Use membership operations separately. For a removal, send the listed `membership_revision`
 as a query parameter. Recovery advances this revision so a delayed removal returns 409.
 
+### Contract workbooks
+
+Administrators can download the active memberships with `GET /api/contracts/{cid}/ids.xlsx`
+or `GET /api/corrective-contracts/{cid}/ids.xlsx`. Both return an importable Stations sheet
+with literal identifiers. Preventive workbooks also include membership notes. Incomplete
+historical records can use the flexible ID header.
+
+Use `POST /api/contracts/{cid}/import` or `POST /api/corrective-contracts/{cid}/import`
+with multipart `file` and JSON-encoded `mapping`. A nonblank `mapping.current_operator`
+overrides the operator on all imported rows. Preview first, then send `commit=true`
+and reuse the returned `operation_id` for retries of that same import. Creating a corrective
+contract via PUT takes the optional `current_operator` as a separate form field.
+Reimport updates shared station details by ID and preserves existing reports, omitted IDs
+and verified identification fields. Corrective coverage requires existing stations.
+
 ## Station catalogue
 
 A station is keyed by its unique spreadsheet ID. Contract membership retains its own UUID for
@@ -158,8 +173,20 @@ Report responses include the physical `station_id` even when the historical snap
 A new report begins at base revision zero.
 Existing reports must match their saved checklist version, charger and known revision.
 
-Only the current owner may update answers/evidence or close a report, including when the caller
-is an administrator. Report writes lock the row before validating closure, serializing against
+Only the owner can edit answers and evidence or close a report through the ordinary PUT.
+Administrators have two separate POST actions, both requiring a positive `base_revision`.
+
+- `/api/reports/{rid}/admin-close` accepts only that revision. It validates the stored draft,
+  uses the server clock and resolves the linked visit in the closure transaction.
+- `/api/reports/{rid}/times` requires offset-aware ISO 8601 `started` and `finished` values
+  on a closed report. The API updates the row and payload in UTC, preserving the snapshot,
+  visit and attachments. A stale revision or active correction returns 409. An unchanged
+  pair returns the current report without creating another revision.
+
+Both actions preserve the technician and report ID. The audit entry identifies the actor,
+owner and revision. Time edits record both pairs of instants in `audit.details`.
+
+Report writes lock the row before validating closure, serializing against
 evidence changes and ownership transfers. Catalogue summaries include the report revision so
 clients can distinguish server changes from stale cached drafts.
 
@@ -270,7 +297,7 @@ Assigned technicians record arrivals and departures through `PUT .../route/event
 
 ### Checklist v10 migration and compatibility
 
-App/API 0.18.1 use checklist v10 and enforce a minimum client of 0.16.1 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
+App/API 0.19.0 use checklist v10 and enforce a minimum client of 0.16.1 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
 Sync can request `include_stored_payload=true` on a report GET. If the visible form has been
 projected, `stored_payload` provides the original answer snapshot for a lost evidence acknowledgement.
 Independent photo uploads also persist that migration before validating the projected checkpoint.

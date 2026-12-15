@@ -7,8 +7,10 @@
 """Deterministic, explicit XLSX mappings. No macros or formula evaluation."""
 
 from io import BytesIO
+import re
 from zipfile import ZipFile, BadZipFile
 import openpyxl
+from openpyxl.cell import WriteOnlyCell
 from fastapi import HTTPException
 from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import iterparse as safe_iterparse
@@ -63,6 +65,57 @@ def workbook(data, *, data_only=True):
         return w
     except (BadZipFile, ValueError, KeyError, OSError, DefusedXmlException, ParseError) as e:
         raise HTTPException(422, f"Excel inválido: {e}")
+
+
+def contract_workbook(rows, *, include_notes):
+    """Write current catalogue values as literal text, never executable formulas."""
+    columns = {field: label for _, field, label, _ in STATIONS_COLUMNS}
+    required = [field for _, field, _, mandatory in STATIONS_COLUMNS
+                if mandatory and field != "external_id"]
+    if any(not str(details.get(field) or "").strip() for _, details, _ in rows for field in required):
+        columns["external_id"] = "ID"
+    columns["operator"] = "Operador atual"
+    if include_notes:
+        columns["contract_notes"] = "Notas"
+    for key in sorted({key for _, details, _ in rows for key in details if key.startswith("extra.")}):
+        if not obsolete_station_field(key) and not is_contract_notes(key):
+            columns[key] = key
+    if len(columns) > 256 or len(rows) >= 100000 or (len(rows) + 1) * len(columns) > 2000000:
+        raise HTTPException(422, "Os dados deste contrato excedem os limites da importação Excel.")
+
+    book = openpyxl.Workbook(write_only=True)
+    sheet = book.create_sheet("Stations")
+    sheet.freeze_panes = "B2"
+    for index, label in enumerate(columns.values(), 1):
+        sheet.column_dimensions[openpyxl.utils.get_column_letter(index)].width = max(20, len(label) + 4)
+
+    def literal(value):
+        text = "" if value is None else str(value)
+        if len(text) > 32767 or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
+            raise HTTPException(422, "Um valor do contrato não pode ser representado no Excel.")
+        cell = WriteOnlyCell(sheet, value=text)
+        cell.data_type = "s"
+        cell.number_format = "@"
+        return cell
+
+    sheet.append([literal(label) for label in columns.values()])
+    for identifier, details, notes in rows:
+        values = {**details, "external_id": identifier, "contract_notes": notes}
+        sheet.append([literal(values.get(key)) for key in columns])
+    output = BytesIO()
+    book.save(output)
+    if output.tell() > 20 * 1024 * 1024:
+        raise HTTPException(422, "A folha excede o limite de importação de 20 MB.")
+    with ZipFile(output) as archive:
+        if sum(entry.file_size for entry in archive.infolist()) > 100 * 1024 * 1024:
+            raise HTTPException(422, "A folha excede o limite de importação de 100 MB descomprimidos.")
+    return output.getvalue()
+
+
+def current_operator(raw):
+    if not isinstance(raw, str) or len(raw) > 32767 or re.search(r"[\x00-\x1f]", raw):
+        raise HTTPException(422, "Operador atual inválido.")
+    return raw.strip()
 
 
 def analyse(data):
@@ -137,6 +190,7 @@ def mapped_cell_text(field, cell, formula_cell):
 
 # Resolve explicit headers, collect row/cell errors, and return records without writing the DB.
 def parse(data, mapping, *, contract_notes=True):
+    operator = current_operator(mapping.get("current_operator", ""))
     w = workbook(data)
     formulas = None
     try:
@@ -169,6 +223,9 @@ def parse(data, mapping, *, contract_notes=True):
         columns = mapping.get("columns", {})
         if not isinstance(columns, dict):
             raise HTTPException(422, "Mapeamento de colunas inválido")
+        layout = recommended(header, sheet, row)
+        if layout and not columns:
+            columns = layout["columns"]
         # Reserve the optional membership field before the Stations profile
         # rebuilds its fixed A–N mapping. Global imports must exclude it too.
         note_headers = {label for label in header if is_contract_notes(label)}
@@ -194,6 +251,7 @@ def parse(data, mapping, *, contract_notes=True):
             if len(operator_headers) > 1:
                 raise HTTPException(422, "Cabeçalho de operador repetido")
             columns = {field: label for _, field, label, _ in STATIONS_COLUMNS}
+            columns.update({label: label for label in header if label.startswith("extra.")})
             if operator_headers:
                 columns["operator"] = operator_headers[0]
 
@@ -226,11 +284,14 @@ def parse(data, mapping, *, contract_notes=True):
         seen = set()
         errors = []
         formulas = openpyxl.load_workbook(BytesIO(data), read_only=True, data_only=False)
+        # Streaming exports have no worksheet dimension. Bound both iterators
+        # by the last named column instead of padding every row to 256 cells.
+        width = s.max_column or max(i + 1 for i, label in enumerate(header) if label)
         row_bounds = {"min_row": row + 1, "max_row": min(s.max_row or 100001, 100001),
-                      "max_col": min(s.max_column or 256, 256)}
+                      "max_col": width}
         rows = zip(s.iter_rows(**row_bounds), formulas[sheet].iter_rows(**row_bounds), strict=True)
         for num, (values, formula_cells) in enumerate(rows, row + 1):
-            if num > 100000 or num * min(s.max_column or 256, 256) > 2000000:
+            if num > 100000 or num * width > 2000000:
                 raise HTTPException(422, "Excel excede limites de linhas/células")
             # Ignore formatted but empty rows and annotations outside the data table.
             relevant = values[:14] if standard else values
@@ -301,6 +362,8 @@ def parse(data, mapping, *, contract_notes=True):
             for field in ("serial", "cpe", "address", "region", "manufacturer", "energy_supply"):
                 if field in indexes:
                     rec["source"][header[indexes[field]]] = rec[field]
+            if operator:
+                rec["operator"] = operator
             record = {"external_id": ext, "details": rec}
             if contract_notes and note_index is not None:
                 record["contract_notes"] = note

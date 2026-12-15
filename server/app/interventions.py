@@ -12,12 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 
 from .import_profiles import normalize_contract_notes
-from .importer import cell_text, workbook
+from .importer import cell_text, workbook, current_operator, parse
+from .import_profiles import recommended
 from .models import (Assignment, Charger, Contract, ContractChargerNote, CorrectiveContract, CorrectiveCoverage,
                      Intervention, Report, Station, User, set_contract_notes, RemovedCoverage,
                      ContractTrash, CoverageTrashLink, DeletedIntervention, MembershipRevision)
 from .contract_trash import MEMBERSHIP_RETENTION, advance_membership_revision, check_membership_revision, utc_now
-from .stations import lock_catalogue, stations_for_import
+from .stations import lock_catalogue, merge_import, stations_for_import
 from .work_orders import assigned_items, current_ordinary_drafts, lisbon_now
 
 
@@ -60,7 +61,9 @@ def coverage_for(station_id, day):
             .order_by(CorrectiveContract.start.desc(), CorrectiveContract.name, CorrectiveContract.id))
 
 
-def spreadsheet_ids(data):
+def corrective_sheet(data, operator=""):
+    """Accept the exported Stations layout or the original headerless ID list."""
+    operator = current_operator(operator)
     book = workbook(data, data_only=False)
     try:
         # openpyxl excludes chart sheets from worksheets, even if they are the first tab.
@@ -70,6 +73,11 @@ def spreadsheet_ids(data):
         sheet = worksheets[0]
         # Producers may omit or understate worksheet dimensions.
         sheet.reset_dimensions()
+        header = [str(value or "").strip() for value in next(
+            sheet.iter_rows(max_row=1, max_col=256, values_only=True), ())]
+        layout = recommended(header, sheet.title, 1)
+        if layout:
+            return parse(data, {**layout, "current_operator": operator}, contract_notes=False)
         rows = {}
         for line, (cell,) in enumerate(sheet.iter_rows(max_col=1), 1):
             if line > 100000:
@@ -86,9 +94,39 @@ def spreadsheet_ids(data):
             rows[value] = line
         if not rows:
             raise HTTPException(422, "A primeira folha precisa de pelo menos um ID na coluna A.")
-        return rows
+        details = {"operator": operator} if operator else {}
+        records = [{"external_id": identifier, "details": details, "line": line}
+                   for identifier, line in rows.items()]
+        return {"records": records, "count": len(records), "errors": []}
     finally:
         book.close()
+
+
+def coverage_stations(db, records):
+    """Corrective membership always refers to an existing catalogue station."""
+    stations = stations_for_import(db, records)
+    for index, record in enumerate(records, 2):
+        identifier = record["external_id"]
+        if identifier not in stations:
+            line = record.get("line", index)
+            raise HTTPException(422, f"Linha {line}: o ID {identifier} não existe na base de PCVEs.")
+    return stations
+
+
+def merge_coverage(db, key, records, stations):
+    members = set(db.scalars(select(CorrectiveCoverage.station_id).where(CorrectiveCoverage.contract_id == key)))
+    removed = set(db.scalars(select(RemovedCoverage.station_id).where(RemovedCoverage.contract_id == key)))
+    created = 0
+    for record in records:
+        station = stations[record["external_id"]]
+        if station.id in removed:
+            # Removal also hides interventions. Only explicit recovery restores their reports.
+            raise HTTPException(409, f"Recupere primeiro o ID retirado {station.external_id}.")
+        if station.id not in members:
+            db.add(CorrectiveCoverage(contract_id=key, station_id=station.id))
+            created += 1
+        merge_import(station, record["details"])
+    return {"created": created, "updated": len(records) - created}
 
 
 def check_dates(start, end, today):
@@ -184,15 +222,16 @@ def register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, 
     @app.put("/api/corrective-contracts/{cid}")
     def import_contract(cid: UUID, company: str = Form(max_length=120), name: str = Form(max_length=115),
                         start: date = Form(), end: date = Form(), file: UploadFile = File(),
+                        current_operator: str = Form(""),
                         u=Depends(admin), db=Depends(db_dep)):
         company, name = company.strip(), name.strip()
         title = commercial_title(company, name, start)
-        rows = spreadsheet_ids(file_bytes(file))
+        result = corrective_sheet(file_bytes(file), current_operator)
+        if result["errors"] or not result["records"]:
+            raise HTTPException(422, "Corrija os dados dos IDs no Excel antes de criar o contrato.")
+        records = result["records"]
         lock_catalogue(db)
-        stations = stations_for_import(db, [{"external_id": value} for value in rows])
-        missing = next((value for value in rows if value not in stations), None)
-        if missing is not None:
-            raise HTTPException(422, f"Linha {rows[missing]}: o ID {missing} não existe na base de PCVEs.")
+        stations = coverage_stations(db, records)
         key = str(cid)
         ids = {station.id for station in stations.values()}
         previous = db.get(CorrectiveContract, key)
@@ -208,7 +247,7 @@ def register(app, db_dep, user_dep, admin, audit, visible_stations, file_bytes, 
         contract = CorrectiveContract(id=key, company=company, name=title, start=start.isoformat(), end=end.isoformat())
         db.add(contract)
         db.flush()
-        db.add_all(CorrectiveCoverage(contract_id=key, station_id=sid) for sid in ids)
+        merge_coverage(db, key, records, stations)
         audit(db, u, "corrective-contract.create", key)
         db.commit()
         return {**contract_data(contract), "count": len(ids)}

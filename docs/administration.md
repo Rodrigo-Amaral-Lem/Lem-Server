@@ -118,7 +118,22 @@ own notes and reports. Recover the ID within 14 days to retain its history.
 Technicians can create personal corrective requests outside a contract for stations they
 can already see. An administrator handles commercial coverage and assignment to others.
 
+## Closing for a technician and adjusting times
+
+Confirm that the technician has synchronized the draft and attachments. In the report menu,
+choose **Fechar pelo técnico…** and **Fechar agora**. Normal checks still apply to answers,
+mandatory photographs and signatures. The server closes the report at its current time.
+To adjust only the interval on a closed report, choose **Editar início e fim…** and enter
+local device times. Finish or cancel any full correction first. The same technician owns
+the report after both operations. Audit events are `report.admin-close` and `report.times`.
+
 ## Excel import and physical station identity
+
+In the ID manager of either type of contract, use **Exportar Excel**, edit the required rows
+and select **Importar Excel**. The optional **Operador atual** applies to every imported ID
+and takes precedence over worksheet values. Leave it empty to use the sheet. Omitted IDs
+and existing reports remain linked. Review shared station updates carefully. In corrective
+contracts, recover removed memberships explicitly and register new stations in the catalogue first.
 
 Import is analysis → mapping/preview → commit. Preview does not apply catalogue changes. A commit is
 atomic and includes a retry/batch identity. Keep source identifiers as text so leading zeroes in

@@ -33,6 +33,8 @@ from .models import (
     AccountAdminLock,
     SessionToken,
     Contract,
+    CorrectiveContract,
+    CorrectiveCoverage,
     ContractTrash,
     Assignment,
     Charger,
@@ -56,7 +58,7 @@ from .security import hash_password, verify, digest, LoginLimiter
 from .request_limits import RequestBodyLimit
 from .compatibility import ClientPolicy, VERSION
 from .branding import selection, contract_logos, contract_presentation, save_presentation, ISSUERS
-from .importer import analyse, parse
+from .importer import analyse, parse, contract_workbook
 from .import_profiles import normalize_contract_notes
 from .images import InvalidImage
 from .media import inspect_evidence
@@ -163,6 +165,16 @@ class ReportInput(BaseModel):
     base_revision: int = Field(ge=0)
     status: str = "draft"
     payload: dict
+
+
+class AdminReportRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_revision: int = Field(ge=1, strict=True)
+
+
+class ReportTimes(AdminReportRevision):
+    started: str = Field(min_length=1, max_length=50)
+    finished: str = Field(min_length=1, max_length=50)
 
 
 class CorrectionInput(BaseModel):
@@ -402,8 +414,8 @@ def create_app(url=None, bootstrap=True):
             )
         return r
 
-    def audit(db, u, action, target):
-        db.add(Audit(id=uid(), user_id=u.id, action=action, target=target))
+    def audit(db, u, action, target, details=None):
+        db.add(Audit(id=uid(), user_id=u.id, action=action, target=target, details=details))
 
     # Project columns only: catalogue/report reads must not load binary image blobs.
     def photo_metadata(db, rid):
@@ -1067,6 +1079,70 @@ def create_app(url=None, bootstrap=True):
             })
         return result["records"]
 
+    def excel_response(rows, *, include_notes):
+        return Response(contract_workbook(rows, include_notes=include_notes),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="PCVEs.xlsx"', "Cache-Control": "no-store"})
+
+    @app.get("/api/contracts/{cid}/ids.xlsx")
+    def export_contract_ids(cid: str, u=Depends(admin), db=Depends(db_dep)):
+        interventions.require_preventive_scope(db, cid)
+        accessible(db, u, cid)
+        query = (select(Charger).options(joinedload(Charger.station), joinedload(Charger.contract_note))
+                 .where(Charger.contract_id == cid, attached_charger()).order_by(Charger.external_id))
+        rows = [(c.external_id, c.details, c.contract_note.text if c.contract_note else "")
+                for c in db.scalars(query)]
+        return excel_response(rows, include_notes=True)
+
+    def require_coverage(db, key):
+        if not db.get(CorrectiveContract, key):
+            raise HTTPException(404, "Contrato de corretivas inexistente.")
+
+    @app.get("/api/corrective-contracts/{cid}/ids.xlsx")
+    def export_coverage_ids(cid: uuid.UUID, u=Depends(admin), db=Depends(db_dep)):
+        key = str(cid)
+        require_coverage(db, key)
+        query = (select(Station).join(CorrectiveCoverage).where(CorrectiveCoverage.contract_id == key)
+                 .order_by(Station.external_id))
+        return excel_response([(s.external_id, s.details, "") for s in db.scalars(query)], include_notes=False)
+
+    @app.post("/api/corrective-contracts/{cid}/import")
+    def import_coverage(cid: uuid.UUID, file: UploadFile = File(), mapping: str = Form(),
+                        commit: bool = Form(False), operation_id: uuid.UUID | None = Form(None),
+                        u=Depends(admin), db=Depends(db_dep)):
+        key = str(cid)
+        config = import_mapping(mapping)
+        data = file_bytes(file)
+        if config.get("ids_only"):
+            result = interventions.corrective_sheet(data, config.get("current_operator", ""))
+        else:
+            result = parse(data, config, contract_notes=False)
+        if not commit:
+            require_coverage(db, key)
+            if not result["errors"]:
+                interventions.coverage_stations(db, result["records"])
+            return import_preview(result)
+        records = import_records(result)
+        if not records:
+            raise HTTPException(422, "O Excel não contém IDs de PCVEs.")
+        lock_catalogue(db)
+        require_coverage(db, key)
+        # Scope the receipt to this contract so a retry cannot reapply a stale operator.
+        digest = hashlib.sha256(b"corrective:" + cid.bytes + data).hexdigest()
+        if operation_id:
+            prior = db.get(StationImportBatch, str(operation_id))
+            if prior:
+                if prior.digest != digest or prior.mapping != config:
+                    raise HTTPException(409, "Confirmação inválida. Repita a pré-visualização.")
+                return prior.result
+        stations = interventions.coverage_stations(db, records)
+        outcome = interventions.merge_coverage(db, key, records, stations)
+        if operation_id:
+            db.add(StationImportBatch(id=str(operation_id), mapping=config, digest=digest, result=outcome))
+        audit(db, u, "corrective-contract.import", key)
+        db.commit()
+        return outcome
+
     @app.post("/api/stations/import")
     def import_stations(file: UploadFile = File(), mapping: str = Form(), commit: bool = Form(False),
                         operation_id: uuid.UUID | None = Form(None),
@@ -1169,7 +1245,8 @@ def create_app(url=None, bootstrap=True):
         # protect their shared profile key: use one atomic upsert instead of
         # SELECT-then-INSERT. The last committed mapping remains the default.
         insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-        profile_mapping = {k: v for k, v in config.items() if k not in ("report_logos", "report_issuer", "branding_revision")}
+        profile_mapping = {k: v for k, v in config.items()
+                           if k not in ("report_logos", "report_issuer", "branding_revision", "current_operator")}
         profile = insert(ImportProfile).values(company=contract.company, mapping=profile_mapping)
         db.execute(profile.on_conflict_do_update(
             index_elements=[ImportProfile.company], set_={"mapping": profile.excluded.mapping}))
@@ -1221,7 +1298,7 @@ def create_app(url=None, bootstrap=True):
             if value.tzinfo is None:
                 raise ValueError("timezone necessária")
             return value.astimezone(timezone.utc).isoformat()
-        except ValueError:
+        except (ValueError, OverflowError):
             raise HTTPException(422, "Data ISO 8601 inválida")
 
     def validate_report_payload(db, r, body):
@@ -1340,6 +1417,23 @@ def create_app(url=None, bootstrap=True):
     # are enforced in the final UPDATE, not just in an earlier read. Closure validates all evidence.
     @app.put("/api/reports/{rid}")
     def put_report(rid: str, body: ReportInput, u=Depends(user_dep), db=Depends(db_dep)):
+        return write_report(rid, body, u, db)
+
+    @app.post("/api/reports/{rid}/admin-close")
+    def admin_close_report(rid: str, body: AdminReportRevision, u=Depends(admin), db=Depends(db_dep)):
+        uuid_check(rid)
+        lock_catalogue(db)
+        report = report_access(db, u, rid)
+        # Only the synchronized answers can be submitted on behalf of the owner.
+        # The same revision is rechecked under the report lock before validation.
+        closure = ReportInput(
+            charger_id=report.charger_id, base_revision=body.base_revision,
+            checklist_version=TEMPLATE["version"], status="closed",
+            payload={**report.payload, "started": report.started, "finished": now()},
+        )
+        return write_report(rid, closure, u, db, admin_close=True)
+
+    def write_report(rid, body, u, db, *, admin_close=False):
         uuid_check(rid)
         if body.status not in ["draft", "closed"]:
             raise HTTPException(422, "Estado inválido")
@@ -1351,7 +1445,7 @@ def create_app(url=None, bootstrap=True):
         # and imports. Acquire the catalogue before the contract and its membership.
         full_grant = u.role == "admin" or db.scalar(select(Assignment.user_id).where(
             Assignment.user_id == u.id, Assignment.contract_id == charger.contract_id))
-        if body.base_revision == 0 or body.status == "closed" or body.work_item_id or not full_grant:
+        if not admin_close and (body.base_revision == 0 or body.status == "closed" or body.work_item_id or not full_grant):
             lock_catalogue(db)
         # A closed visit can still authorize its correction tombstone even
         # though its crew can no longer write new reports for that visit.
@@ -1365,6 +1459,8 @@ def create_app(url=None, bootstrap=True):
         r = db.scalar(select(Report).where(Report.id == rid).with_for_update()
                       .execution_options(populate_existing=True))
         creating = r is None
+        if admin_close and (creating or r.status != "draft" or r.template.get("frozen_upload")):
+            raise HTTPException(409, "Só pode fechar um rascunho sincronizado e ainda aberto.")
         bound = work_orders.bound_item(db, rid)
         visit = bound
         if body.work_item_id:
@@ -1391,7 +1487,10 @@ def create_app(url=None, bootstrap=True):
         if r:
             # Authorize and check the revision before migrating. Validation below
             # atomically upgrades editable v6 data and checks the resulting schema.
-            report_access(db, u, rid, write=True)
+            if admin_close:
+                work_orders.require_editable_visit(db, rid)
+            else:
+                report_access(db, u, rid, write=True)
             if db.get(ReportCorrection, rid) and body.status == "closed":
                 raise HTTPException(409, "Guarde a correção pela operação de substituição do original")
             if r.charger_id != charger.id:
@@ -1482,9 +1581,10 @@ def create_app(url=None, bootstrap=True):
                 raise HTTPException(422, str(error))
         new_revision = body.base_revision + 1
         updated = now()
+        owner_id = r.owner_id if admin_close else u.id
         result = db.execute(
             update(Report)
-            .where(Report.id == rid, Report.owner_id == u.id, Report.revision == body.base_revision)
+            .where(Report.id == rid, Report.owner_id == owner_id, Report.revision == body.base_revision)
             .values(
                 payload=body.payload,
                 snapshot=next_snapshot,
@@ -1499,9 +1599,51 @@ def create_app(url=None, bootstrap=True):
             raise HTTPException(409, "Conflito de revisão; atualize antes de editar")
         if body.status == "closed":
             work_orders.accept_closure(db, charger, rid, u, updated)
-        audit(db, u, "report." + body.status, rid)
+        if admin_close:
+            audit(db, u, "report.admin-close", rid, {
+                "owner_id": owner_id, "revision": new_revision, "finished": finished,
+            })
+        else:
+            audit(db, u, "report." + body.status, rid)
         db.refresh(r)
         out = report_json(db, r)
+        db.commit()
+        return out
+
+    @app.post("/api/reports/{rid}/times")
+    def change_report_times(rid: str, body: ReportTimes, u=Depends(admin), db=Depends(db_dep)):
+        """Correct just the instants, keeping the closed report, evidence and visit intact."""
+        uuid_check(rid)
+        lock_catalogue(db)
+        source = report_access(db, u, rid)
+        corrections.lock_charger(db, source.charger_id)
+        report = db.scalar(select(Report).where(Report.id == rid).with_for_update()
+                           .execution_options(populate_existing=True))
+        if not report or report.status != "closed" or report.revision != body.base_revision:
+            raise HTTPException(409, "O report mudou ou não está fechado. Atualize antes de editar.")
+        if db.scalar(select(ReportCorrection.id).where(
+                ReportCorrection.source_id == rid, ReportCorrection.state == "editing").limit(1)):
+            raise HTTPException(409, "Conclua ou cancele a correção em curso antes de editar as datas.")
+        before = {"started": report.started, "finished": report.finished}
+        after = {key: report_time(body.model_dump(), key) for key in before}
+        corrections.checked_times(after)
+        if before == after:
+            return report_json(db, report)
+        payload = {**report.payload, **after}
+        check_payload_size(payload)
+        result = db.execute(
+            update(Report)
+            .where(Report.id == rid, Report.status == "closed", Report.revision == body.base_revision)
+            .values(**after, payload=payload, revision=body.base_revision + 1, updated=now())
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            raise HTTPException(409, "Conflito de revisão. Atualize antes de editar.")
+        audit(db, u, "report.times", rid, {
+            "owner_id": report.owner_id, "revision": body.base_revision + 1, "before": before, "after": after,
+        })
+        db.refresh(report)
+        out = report_json(db, report)
         db.commit()
         return out
 

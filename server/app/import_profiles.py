@@ -121,18 +121,29 @@ def is_stations_header(header):
 
 
 def recommended(header, sheet, row):
-    if not is_stations_header(header):
+    # A legacy PCVE may have only an ID. Its export uses the flexible ID
+    # layout, leaving mandatory Stations validation unchanged.
+    sparse = list(header[:len(STATIONS_COLUMNS)]) == [
+        "ID", *(label for _, _, label, _ in STATIONS_COLUMNS[1:])
+    ]
+    if not sparse and not is_stations_header(header):
         return None
     columns = {field: label for _, field, label, _ in STATIONS_COLUMNS}
+    if sparse:
+        columns["external_id"] = "ID"
     for label in header:
         if is_contract_notes(label):
             columns["contract_notes"] = label
         elif is_operator_header(label):
             columns["operator"] = label
+        elif label.startswith("extra."):
+            columns[label] = label
     return {
-        "profile": STATIONS_PROFILE,
+        "profile": None if sparse else STATIONS_PROFILE,
         "sheet": sheet,
         "header_row": row,
         "columns": columns,
-        "required_fields": [field for _, field, _, required in STATIONS_COLUMNS if required],
+        "required_fields": ["external_id"] if sparse else [
+            field for _, field, _, required in STATIONS_COLUMNS if required
+        ],
     }

@@ -22,7 +22,7 @@ dev up -d --build --wait
 sudo bash deploy/manage-entra.sh /etc/lem/dev.env entra plan
 ```
 
-Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. In release 0.18.1 the minimum client is 0.16.1 and the latest is 0.18.1 for Entra and legacy. Coordinate the API and app update. Clients on 0.16.1 can continue working with an update notice. Clients below 0.16.1 receive the upgrade explanation on login and on authenticated requests. Legacy installations continue using the HTTPS Compose file below.
+Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. In release 0.19.0 the minimum client is 0.16.1 and the latest is 0.19.0 for Entra and legacy. Coordinate the API and app update. Clients on 0.16.1 can continue working with an update notice. Clients below 0.16.1 receive the upgrade explanation on login and on authenticated requests. Legacy installations continue using the HTTPS Compose file below.
 
 ## Local development
 
@@ -31,7 +31,7 @@ Use Python 3.12 (the container's runtime), a virtual environment and
 validation.
 
 PDFs now use the same Qt 6.12 renderer and bundled DejaVu fonts as the application.
-Install `PySide6-Essentials==6.12.0` from the requirements and ship the complete
+Install `PySide6-Essentials==6.12.1` from the requirements and ship the complete
 `shared/report/` directory. On Debian/Ubuntu, the offscreen worker needs `libegl1`,
 `libgl1`, `libxkbcommon0`, `libfontconfig1` and `libdbus-1-3`; the Dockerfile installs
 them. It needs no display server and starts no visible Windows console. Rebuild
@@ -77,7 +77,7 @@ runs the API as user `lem`.
 | `LEM_DOMAIN` | Proxy hostname; default `lem.rodrod.pt` |
 | `POSTGRES_PASSWORD` | Required database password; installer generates URL-safe hex |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | Initial account only; password must have at least 12 characters |
-| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.16.1`, latest `0.18.1` |
+| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.16.1`, latest `0.19.0` |
 | `LEM_TOMTOM_KEY` | Server-side TomTom credential for driving estimates with traffic and copyright attribution. |
 | `LEM_UPDATE_URL` | Optional HTTPS update/download instructions URL |
 | `LEM_EXPORT_CONCURRENCY`, `LEM_IMAGE_CONCURRENCY` | API admission slots; defaults 2/1, capped at 4/2 |
@@ -168,6 +168,12 @@ Account selection is installation tooling only: no client protocol or database s
 so no client version increment or minimum-client increase is required.
 
 ## Update an existing installation — from a workstation
+
+For 0.19.0, verify a database backup before upgrading the API. Startup adds the nullable
+`audit.details` JSON column to existing databases. Keep the existing database and volume.
+Deploy Server before App, then confirm health and the client policy on the public endpoint.
+The Android and desktop clients need the new API for contract workbooks and administrative
+report actions. Existing compatible clients can continue working during rollout.
 
 The PowerShell and Bash frontends build a server-only payload, transfer by SSH and delegate the
 actual replacement to the remote helpers. They retain configured secrets and HTTPS volumes by

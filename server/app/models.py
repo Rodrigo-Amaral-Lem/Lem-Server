@@ -551,6 +551,7 @@ class Audit(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     action: Mapped[str] = mapped_column(String(80))
     target: Mapped[str] = mapped_column(String(100))
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created: Mapped[str] = mapped_column(String(50), default=now)
 
 
@@ -621,6 +622,7 @@ def database(url=None):
             connection.execute("PRAGMA foreign_keys=ON")
 
     Base.metadata.create_all(engine)
+    add_schema_column(engine, Audit.__tablename__, "details", "JSON")
     migrate_correction_identity(engine)
     # Old results retain the started-order interpretation used by earlier releases.
     add_schema_column(engine, WorkItem.__tablename__, "resolved_before_start", "BOOLEAN NOT NULL DEFAULT FALSE")
