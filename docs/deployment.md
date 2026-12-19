@@ -22,7 +22,7 @@ dev up -d --build --wait
 sudo bash deploy/manage-entra.sh /etc/lem/dev.env entra plan
 ```
 
-Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. In release 0.19.1 the minimum client is 0.16.1 and the latest is 0.19.1 for Entra and legacy. Coordinate the API and app update. Clients on 0.16.1 can continue working with an update notice. Clients below 0.16.1 receive the upgrade explanation on login and on authenticated requests. Legacy installations continue using the HTTPS Compose file below.
+Approve existing account bindings as described in [administration](administration.md). Test the public health endpoint with certificate verification enabled, then sign in from the matching app build and open an authorized resource. Entra and legacy admit client versions 0.19.2 through 0.20.0. Clients below 0.19.2 receive an upgrade explanation on login and on authenticated requests. Legacy installations continue using the HTTPS Compose file below.
 
 ## Local development
 
@@ -77,7 +77,7 @@ runs the API as user `lem`.
 | `LEM_DOMAIN` | Proxy hostname; default `lem.rodrod.pt` |
 | `POSTGRES_PASSWORD` | Required database password; installer generates URL-safe hex |
 | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PASSWORD` | Initial account only; password must have at least 12 characters |
-| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.16.1`, latest `0.19.1` |
+| `LEM_MIN_CLIENT_VERSION`, `LEM_LATEST_CLIENT_VERSION` | Minimum `0.19.2`, latest `0.20.0` |
 | `LEM_TOMTOM_KEY` | Server-side TomTom credential for driving estimates with traffic and copyright attribution. |
 | `LEM_UPDATE_URL` | Optional HTTPS update/download instructions URL |
 | `LEM_EXPORT_CONCURRENCY`, `LEM_IMAGE_CONCURRENCY` | API admission slots; defaults 2/1, capped at 4/2 |
@@ -170,10 +170,18 @@ so no client version increment or minimum-client increase is required.
 ## Update an existing installation — from a workstation
 
 Back up the database before upgrading. Keep the existing database and volume.
-Deploy Server 0.19.1 before App 0.19.1. Verify health and client compatibility on the public
-endpoint. The minimum remains 0.16.1. Clients on 0.19.0 receive an update notice and
-can keep working while the app rolls out. The navigation update requires no schema
-change from 0.19.0. When upgrading from an earlier release, startup also adds the
+Stop all earlier writers. Deploy Server 0.20.0 and verify the public policy before distributing
+App 0.20.0 in place. Update any retained configuration overrides in both authentication modes.
+Clients before 0.19.2 cannot protect archived rows. Earlier server defaults reject the new app.
+
+Startup adds `report_revisions`, `report_media` and the nullable columns `photos.media_id`,
+`photos.replacement_receipt` and `report_revisions.restored_from`, with update guards for
+immutable records. Existing photos keep their bytes and have no replacement receipt.
+If a client retries a pre-upgrade replacement, it must refresh the report after HTTP 409.
+Verify that existing closed reports and attachments can be exported. Opening a correction can
+promote inline media.
+An older server cannot read promoted bytes. Rollback then requires a compatible data migration
+or a coordinated database restore with a plan for writes since the backup. When upgrading from an earlier release, startup also adds the
 nullable `audit.details` JSON column introduced in 0.19.0.
 
 The PowerShell and Bash frontends build a server-only payload, transfer by SSH and delegate the

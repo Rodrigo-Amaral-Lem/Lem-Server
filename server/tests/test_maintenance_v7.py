@@ -9,7 +9,7 @@ import uuid
 
 import pytest
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import event, select
 from app.main import TEMPLATE, LEGACY_TEMPLATE
 from app.checklist import corrected_draft_template, corrected_draft_payload
 from app.maintenance_rules import calculate, apply_assessments, EARTH_FAIL_NOTE, EARTH_HIGH_NOTE, TRIP_NOTE
@@ -155,6 +155,173 @@ def test_closed_legacy_correction_upgrades_and_requires_after_photograph(setup):
     assert result.json()['template']['version']==10 and result.json()['status']=='closed'
     assert c.get('/api/reports/'+rid,headers=h).status_code==410
     assert c.post(path+'/correction/commit',headers=h,json=data).status_code==200
+
+
+def test_retired_answers_survive_correction_and_retry_without_archive_field(setup):
+    c, h, contract, app, rid, _, _ = legacy_fixture(setup, closed=True)
+    h = {**h, "X-Lem-Client-Platform": "windows"}
+    source = "/api/reports/" + rid
+    original = c.get(source, headers=h).json()
+    draft = start((c, h, contract, app, original))
+    path = "/api/reports/" + draft["id"]
+    request = body(draft)
+    request["payload"]["answers"].update({
+        "MAN.12": {"value": "120 ms"},
+        "MAN.14": {"value": "NA", "notes": "Em carga"},
+        "MAN.23": {"value": "NA", "notes": "Ângela — inspeção João / Field"},
+    })
+    retired = request["payload"].pop("retired_answers")
+    assert retired["EST.10"] == original["payload"]["answers"]["EST.10"]
+
+    modified = deepcopy(request)
+    modified["payload"]["retired_answers"] = {"EST.10": {"value": "OK", "notes": ""}}
+    assert c.put(path, headers=h, json={**modified, "status": "draft"}).status_code == 422
+    assert c.post(path + "/correction/commit", headers=h, json=modified).status_code == 422
+    assert c.get(source, headers=h).json() == original
+    assert c.get(path, headers=h).json() == draft
+
+    saved = c.put(path, headers=h, json={**request, "status": "draft"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["payload"]["retired_answers"] == retired
+    request["base_revision"] = saved.json()["revision"]
+    committed = c.post(path + "/correction/commit", headers=h, json=request)
+    assert committed.status_code == 200, committed.text
+    assert committed.json()["payload"]["retired_answers"] == retired
+    assert c.post(path + "/correction/commit", headers=h, json=request).json() == committed.json()
+    assert c.get(path + "/revisions/2", headers=h).json()["payload"]["retired_answers"] == retired
+
+
+@pytest.mark.parametrize("operation", ["different_original", "ordinary_upload", "different_base", "legacy_receipt"])
+def test_photo_retry_identifies_the_exact_migrated_replacement(setup, operation):
+    client, headers, _, app, rid, pids, png = legacy_fixture(setup)
+    first = {**headers, "X-Lem-Client-Platform": "windows"}
+    other = {**headers, "X-Lem-Client-Platform": "linux"}
+    path = "/api/reports/" + rid
+    report = client.get(path, headers=first).json()
+    base = report["revision"]
+    photo_id = str(uuid.uuid4())
+    photo_url = path + "/photos/" + photo_id
+
+    def upload(replaces, revision):
+        fields = {"checkpoint": "MAN.24", "base_revision": revision}
+        if replaces:
+            fields["replaces_id"] = replaces
+        return client.put(photo_url, headers=first, data=fields,
+                          files={"file": ("Medição Âncora - Field.png", png, "image/png")})
+
+    # Identical image bytes do not establish which operation changed the revision.
+    if operation == "ordinary_upload":
+        ordinary = upload(None, base)
+        ordinary.raise_for_status()
+        assert upload(None, base).json() == ordinary.json()
+        client.delete(path + "/photos/" + pids[0], headers=other,
+                      params={"base_revision": base}).raise_for_status()
+    else:
+        saved = upload(pids[0], base)
+        saved.raise_for_status()
+        assert upload(pids[0], base).json() == saved.json()
+        if operation == "legacy_receipt":
+            # A pre-upgrade replacement has no persisted operation identity.
+            with app.state.factory() as db:
+                db.get(Photo, photo_id).replacement_receipt = None
+                db.commit()
+
+    current = client.get(path, headers=other).json()
+    assert current["revision"] == base + 1
+    assert all("replacement_receipt" not in p for p in current["photos"])
+    assert "last_revision_replaced_photo" not in current
+    recovery = client.get(path, headers=other, params={"include_stored_payload": True}).json()
+    assert recovery.pop("last_revision_replaced_photo") == (operation in ("different_original", "different_base"))
+    assert recovery == current
+    assert client.delete(path + "/photos/" + pids[0], headers=other,
+                         params={"base_revision": base}).status_code == 409
+    if operation == "different_base":
+        base += 1
+        current["payload"]["answers"]["MAN.24"]["notes"] = "Ângela — inspeção João / Field"
+        saved = client.put(path, headers=other, json={
+            "base_revision": base, "charger_id": report["charger_id"],
+            "checklist_version": TEMPLATE["version"], "status": "draft", "payload": current["payload"],
+        })
+        saved.raise_for_status()
+        current = saved.json()
+        recovery = client.get(path, headers=first, params={"include_stored_payload": True}).json()
+        assert recovery["last_revision_replaced_photo"] is False
+
+    requested = str(uuid.uuid4()) if operation == "different_original" else pids[0]
+    retry = upload(requested, base)
+    assert retry.status_code == 409, retry.text
+    assert client.get(path, headers=first).json() == current
+    assert client.get(photo_url, headers=first).content == png
+
+
+@pytest.mark.parametrize("route", ["?include_stored_payload=true", "/exists", ""])
+def test_replacement_during_sync_read(setup, route):
+    client, headers, _, app, rid, pids, png = legacy_fixture(setup)
+    path = "/api/reports/" + rid
+    first = {**headers, "X-Lem-Client-Platform": "windows"}
+    other = {**headers, "X-Lem-Client-Platform": "linux"}
+    original = client.get(path + route, headers=first).json()
+    base = original["revision"]
+    photo_url = path + "/photos/" + str(uuid.uuid4())
+    rotated = BytesIO()
+    Image.open(BytesIO(png)).transpose(Image.Transpose.ROTATE_270).save(rotated, "PNG")
+    fields = {"checkpoint": "MAN.24", "base_revision": base, "replaces_id": pids[0]}
+    files = {"file": ("Medição Âncora - Field.png", rotated.getvalue(), "image/png")}
+    receipts = []
+
+    # Device B replaces a v6 photo after device A reads the report revision
+    # but before it receives the upgraded attachment list.
+    def replace_before_metadata(conn, cursor, statement, params, ctx, many):
+        if not receipts and "photos.filename" in statement and "FROM photos" in statement:
+            receipts.append(client.put(photo_url, headers=other, data=fields, files=files))
+
+    engine = app.state.factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", replace_before_metadata)
+    try:
+        reading = client.get(path + route, headers=first)
+    finally:
+        event.remove(engine, "before_cursor_execute", replace_before_metadata)
+    reading.raise_for_status()
+    saved, = receipts
+    saved.raise_for_status()
+    final = client.get(path + route, headers=first).json()
+    assert final["revision"] == base + 1
+    assert reading.json() in (original, final)
+    if route.startswith("?"):
+        assert final["last_revision_replaced_photo"] is True
+
+    # Losing the write response must still allow an exact retry.
+    retry = client.put(photo_url, headers=other, data=fields, files=files)
+    assert retry.json() == saved.json()
+    assert client.get(photo_url, headers=first).content == rotated.getvalue()
+
+
+def test_replacement_retry_cannot_acknowledge_unrelated_answers_after_upgrade(setup):
+    client, headers, _, _, rid, pids, png = legacy_fixture(setup)
+    path = "/api/reports/" + rid
+    report = client.get(path, headers=headers).json()
+    target = path + "/photos/" + str(uuid.uuid4())
+    rotated = BytesIO()
+    Image.open(BytesIO(png)).transpose(Image.Transpose.ROTATE_270).save(rotated, "PNG")
+
+    def retry():
+        return client.put(target, headers=headers, data={
+            "checkpoint": "MAN.24", "base_revision": report["revision"], "replaces_id": pids[0],
+        }, files={"file": ("Medição.png", rotated.getvalue(), "image/png")})
+
+    first = retry()
+    assert first.status_code == 200, first.text
+    assert first.json()["revision"] == report["revision"] + 1
+    assert retry().json() == first.json()
+    report["payload"]["answers"]["MAN.24"]["notes"] = "Ângela — inspeção João / Field"
+    saved = client.put(path, headers=headers, json={
+        "base_revision": first.json()["revision"], "charger_id": report["charger_id"],
+        "checklist_version": TEMPLATE["version"], "status": "draft", "payload": report["payload"],
+    })
+    assert saved.status_code == 200, saved.text
+    assert retry().status_code == 409
+    assert client.get(path, headers=headers).json() == saved.json()
+    assert client.get(target, headers=headers).content == rotated.getvalue()
 
 
 def test_photo_upload_uses_the_current_form_already_returned_by_get(setup):
@@ -334,6 +501,21 @@ def test_already_open_ancient_correction_get_matches_transactional_write(setup):
     path = "/api/reports/" + draft["id"]
     projected = c.get(path, headers=h).json()
     assert projected["template"]["version"] == 10
+    photo = projected["photos"][0]
+    assert photo["checkpoint"].startswith("ANT.")
+    assert projected["payload"]["legacy_signatures"]["FIN.02"]["photo_id"] == photo["id"]
+    evidence = path + "/photos/" + photo["id"]
+    original_bytes = c.get(evidence, headers=h).content
+    assert hashlib.sha256(original_bytes).hexdigest() == photo["digest"]
+    # Queued edits can arrive before the first current-form PUT.
+    edited = c.put(path + "/photos/" + str(uuid.uuid4()), headers=h, data={
+        "checkpoint": photo["checkpoint"], "base_revision": draft["revision"], "replaces_id": photo["id"],
+    }, files={"file": ("editada.png", original_bytes, "image/png")})
+    assert edited.status_code == 409
+    removal = c.delete(evidence, headers=h, params={"base_revision": draft["revision"]})
+    assert removal.status_code == 409
+    assert c.get(path, headers=h).json() == projected
+    assert c.get(evidence, headers=h).content == original_bytes
     saved = c.put(path, headers=h, json={"charger_id": draft["charger_id"],
         "checklist_version": TEMPLATE["version"], "base_revision": draft["revision"],
         "status": "draft", "payload": projected["payload"]})

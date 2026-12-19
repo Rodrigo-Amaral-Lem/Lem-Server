@@ -2,6 +2,9 @@
 # Part of LEM. See the accompanying LICENSE for license terms and warranty disclaimer.
 
 from .report_extras import validate_extras
+from . import revisions
+from .revision_comparison import compare_documents
+from .models import ReportRevision, ReportMedia
 from sqlalchemy.orm import joinedload, load_only
 from .stations import (
     close_identity, edit_station, get_or_create_station, lock_catalogue,
@@ -12,6 +15,7 @@ from .stations import (
 # Read docs/architecture-and-api.md alongside this file; models.py owns the schema.
 # Comments explain current behavior, including deletion and conflict exceptions.
 
+import errno
 import json, os, secrets, hashlib, uuid, threading, asyncio, logging
 from contextlib import asynccontextmanager
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
@@ -20,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Request, Header, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import select, update, delete, func
@@ -55,15 +59,18 @@ from .models import (
 )
 from . import account_identity
 from .security import hash_password, verify, digest, LoginLimiter
-from .request_limits import RequestBodyLimit
+from .request_limits import EVIDENCE_UPLOAD, RequestBodyLimit
 from .compatibility import ClientPolicy, VERSION
 from .branding import selection, contract_logos, contract_presentation, save_presentation, ISSUERS
 from .importer import analyse, parse, contract_workbook
 from .import_confirmation import check_preview, preview_id
 from .import_profiles import normalize_contract_notes, normalize_station_power
-from .images import InvalidImage
+from .images import InvalidImage, complete_jpeg_end, complete_png_end
 from .media import inspect_evidence
-from .checklist import TEMPLATE, FROZEN_TEMPLATES, for_charger, corrected_draft_template, corrected_draft_payload, connector_alias
+from .checklist import (
+    TEMPLATE, FROZEN_TEMPLATES, for_charger, corrected_draft_template, corrected_draft_payload,
+    connector_alias, display_code, validate_identities, historical_keys,
+)
 from .measurements import digits as measurement_digits, format_value, not_applicable, canonical, milliamp
 from .maintenance_rules import apply_assessments, reading as maintenance_reading
 from .maintenance_migration import upgrade_checkpoint, persist_upgrade
@@ -267,6 +274,21 @@ def create_app(url=None, bootstrap=True):
             "detail": "Este PCVE foi retirado do contrato. O rascunho local foi conservado.",
         })
 
+    @app.exception_handler(400)
+    async def bad_request(request, exc):
+        # FastAPI wraps multipart spool errors in a 400 before the endpoint
+        # runs. A full volume is temporary and the client can retry the same ID.
+        cause = exc.__cause__
+        if (isinstance(cause, OSError)
+                and cause.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+                and request.method == "PUT" and EVIDENCE_UPLOAD.fullmatch(request.scope["path"])):
+            return JSONResponse(
+                {"detail": "Espaço temporário insuficiente no servidor. Tente novamente."},
+                status_code=503,
+                headers={"Retry-After": "15"},
+            )
+        return await http_exception_handler(request, exc)
+
     # Missing/ill-typed fields can make Pydantic include the original input in
     # its errors. A credential form must never send that input back to a client.
     @app.exception_handler(RequestValidationError)
@@ -388,9 +410,8 @@ def create_app(url=None, bootstrap=True):
 
     def raise_deleted_report(db, user, tombstone):
         charger = db.get(Charger, tombstone.charger_id)
-        detail = corrections.replaced_detail(db, tombstone.id)
         # A correction moves the exact work-item result to its new UUID.
-        visible_id = detail["replacement_id"] if isinstance(detail, dict) else tombstone.id
+        visible_id, detail = corrections.replaced_detail(db, tombstone.id)
         accessible(db, user, charger.contract_id, target=charger.id, report_id=visible_id)
         raise HTTPException(410, detail)
 
@@ -436,7 +457,7 @@ def create_app(url=None, bootstrap=True):
                     Photo.filename,
                     Photo.mime,
                     Photo.digest,
-                    func.length(Photo.data).label("size"),
+                    Photo.byte_size().label("size"),
                 ).where(Photo.report_id == rid)
                 .order_by(Photo.created, Photo.id)
             )
@@ -870,7 +891,7 @@ def create_app(url=None, bootstrap=True):
                 }
             )
         removed = {}
-        replacements = {}
+        predecessor = {}
         for row in db.execute(
             select(DeletedReport.charger_id, DeletedReport.id, ReportCorrection.id.label("replacement_id"))
             .select_from(DeletedReport)
@@ -881,7 +902,19 @@ def create_app(url=None, bootstrap=True):
         ):
             removed.setdefault(row.charger_id, []).append(row.id)
             if row.replacement_id:
-                replacements[row.id] = row.replacement_id
+                predecessor[row.replacement_id] = row.id
+
+        # Clients consume a single replacement UUID per missing report. Walk
+        # backwards from visible reports so no link targets a deleted version.
+        replacements = {}
+        for reports in summaries.values():
+            for report in reports:
+                current_id = report["id"]
+                source_id = predecessor.get(current_id)
+                while source_id and source_id not in replacements:
+                    replacements[source_id] = current_id
+                    source_id = predecessor.get(source_id)
+
         return [
             {
                 "id": c.id,
@@ -1295,17 +1328,42 @@ def create_app(url=None, bootstrap=True):
             if db.get(DeletedReport, rid):
                 report_access(db, u, rid)
             return {"exists": False}
-        r = report_access(db, u, rid)
-        return {"exists": True, **report_json(db, r)}
+        return {"exists": True, **sync_report(db, u, rid)}
 
     @app.get("/api/reports/{rid}")
     def get_report(rid: str, include_stored_payload: bool = False, u=Depends(user_dep), db=Depends(db_dep)):
-        report = report_access(db, u, rid)
+        return sync_report(db, u, rid, include_stored_payload)
+
+    def sync_report(db, user, rid, include_stored_payload=False):
+        # PostgreSQL READ COMMITTED and SQLite can expose a newer attachment
+        # list than the report read by the access check. Recheck the revision
+        # after assembling the response instead of locking out uploads.
+        for _ in range(2):
+            report = report_access(db, user, rid)
+            result = sync_report_json(db, report, include_stored_payload)
+            current = db.scalar(select(Report.revision).where(Report.id == rid))
+            if current == report.revision:
+                return result
+            db.expire_all()
+        raise HTTPException(503, "Report em atualização. Tente novamente.",
+                            headers={"Retry-After": "1"})
+
+    def sync_report_json(db, report, include_stored_payload):
+        rid = report.id
         result = report_json(db, report)
         if include_stored_payload and result["template"]["version"] != report.template.get("version"):
             # A 0.11.1 client may have migrated its visible draft while retaining
             # an older evidence receipt. Allow comparison with the stored form.
             result["stored_payload"] = report.payload
+        if include_stored_payload and report.status == "draft":
+            # A replacement removes the old UUID and advances the revision just
+            # like a DELETE. A client recovering a lost reply must distinguish
+            # the two without receiving other devices' private receipt data.
+            replaced = select(Photo.id).where(
+                Photo.report_id == rid,
+                Photo.replacement_receipt["base_revision"].as_integer() == report.revision - 1,
+            ).limit(1)
+            result["last_revision_replaced_photo"] = db.scalar(replaced) is not None
         return result
 
     # Accept timezone-aware ISO dates and normalize to UTC; missing dates use server time.
@@ -1351,30 +1409,59 @@ def create_app(url=None, bootstrap=True):
         # Validate the projected text, not only the shorter inputs from which
         # migration may have merged it. GET and PUT must return the same payload.
         body.payload = corrected_draft_payload(body.payload, r.template, r.status, upgrade=False)
+        # The v6 migration retained full answers outside ANT. Keep the saved
+        # originals even when a client sends only the merged general notes.
+        retired = r.payload.get("retired_answers")
+        if retired:
+            if body.payload.get("retired_answers", retired) != retired:
+                raise HTTPException(422, "Os registos anteriores são apenas de leitura")
+            body.payload["retired_answers"] = retired
         check_payload_size(body.payload)
+        try:
+            validate_identities(r.template)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
         items = {i["id"]: i for s in r.template["sections"] for i in s["items"]}
         answers = body.payload.get("answers", {})
         if not isinstance(answers, dict) or any(k not in items for k in answers):
             raise HTTPException(422, "Resposta/checkpoint inválido")
+        archived = historical_keys(r.template)
+        if archived:
+            # Archived fields are immutable even for an administrator. A missing
+            # entry must never silently erase an observation or a signature.
+            for field in ("answers", "signatures", "legacy_signatures"):
+                submitted = body.payload.get(field, {})
+                previous = r.payload.get(field, {})
+                if not isinstance(submitted, dict) or not isinstance(previous, dict):
+                    raise HTTPException(422, "Histórico inválido")
+                protected = archived if field != "legacy_signatures" else previous.keys() | submitted.keys()
+                if any((key in submitted) != (key in previous) or submitted.get(key) != previous.get(key)
+                       for key in protected):
+                    if field != "answers":
+                        raise HTTPException(422, "A assinatura histórica é apenas de leitura")
+                    raise HTTPException(422, "Os registos anteriores são apenas de leitura")
         # Compatibility with clients that inserted null for untouched optional fields.
         # Required answers and non-null invalid data still undergo strict validation.
         answers = {key: a for key, a in answers.items()
-                   if a is not None or not items[key].get("optional")}
+                   if key in archived or a is not None or not items[key].get("optional")}
         if "answers" in body.payload:
             body.payload["answers"] = answers
         for key, a in answers.items():
+            if key in archived:
+                continue
+            code = display_code(items[key])
             if (
                 not isinstance(a, dict)
                 or not isinstance(a.get("value", ""), str)
                 or not isinstance(a.get("notes", ""), str)
             ):
-                raise HTTPException(422, key + ": resposta deve ter texto e observações")
+                raise HTTPException(422, code + ": resposta deve ter texto e observações")
             # General notes can merge several formerly independent 8000-character
             # fields (up to 24002 in the v6 migration). Keep a bounded allowance
             # for that complete text, plus the unchanged total payload limit.
             notes_limit = REPORT_LIMITS["general_note_characters" if items[key]["kind"] == "notes" else "answer_characters"]
             if len(a.get("value", "")) > REPORT_LIMITS["answer_characters"] or len(a.get("notes", "")) > notes_limit:
-                raise HTTPException(422, key + ": texto demasiado longo")
+                raise HTTPException(422, code + ": texto demasiado longo")
             if "assessment" in a and (not items[key].get("reading_required") or a["assessment"] not in ("OK", "NOK")):
                 raise HTTPException(422, "Avaliação inválida")
             if items[key]["kind"] == "status" and a.get("value", "") not in ["", "OK", "NOK", "NA"]:
@@ -1383,7 +1470,8 @@ def create_app(url=None, bootstrap=True):
         if r.template.get("version", 0) >= 7:
             # Recompute independently of the client; never silently refill a note
             # the technician cleared to enter their own observation.
-            answers = apply_assessments(answers, version=r.template["version"])
+            active = {key: value for key, value in answers.items() if key not in archived}
+            answers = {**answers, **apply_assessments(active, version=r.template["version"])}
             body.payload["answers"] = answers
         try:
             validate_extras(body.payload, items)
@@ -1393,6 +1481,8 @@ def create_app(url=None, bootstrap=True):
             # Drafts retain in-progress typing (e.g. a trailing decimal separator).
             # A closed report must contain complete, formatted measurements.
             for key, answer in answers.items():
+                if key in archived:
+                    continue
                 measurement_key = canonical(key) if r.template.get("version", 0) < 7 and milliamp(key) else items[key].get("measurement_key", key)
                 if items[key].get("instantaneous_default") and not answer.get("value", "").strip():
                     continue
@@ -1400,7 +1490,7 @@ def create_app(url=None, bootstrap=True):
                     continue
                 if measurement_digits(measurement_key):
                     try:
-                        answer["value"] = format_value(measurement_key, answer.get("value", ""), checkpoint=key)
+                        answer["value"] = format_value(measurement_key, answer.get("value", ""), checkpoint=display_code(items[key]))
                     except ValueError as error:
                         raise HTTPException(422, str(error))
             photos = photo_metadata(db, r.id)
@@ -1409,28 +1499,31 @@ def create_app(url=None, bootstrap=True):
             except ValueError as error:
                 raise HTTPException(422, str(error))
             errors = []
-            if r.template.get("version", 0) >= 7 and maintenance_reading(answers, "MAN.11") == 0:
-                errors.append("MAN.11: o calibre configurado deve ser superior a zero")
             for key, item in items.items():
+                if key in archived:
+                    continue
+                code = display_code(item)
+                if key == "MAN.11" and r.template.get("version", 0) >= 7 and maintenance_reading(answers, key) == 0:
+                    errors.append(code + ": o calibre configurado deve ser superior a zero")
                 a = answers.get(key, {})
                 value = a.get("value", "").strip()
                 if not value and not item.get("optional"):
-                    errors.append(key + ": falta resposta")
+                    errors.append(code + ": falta resposta")
                 if item.get("assessment_required") and not not_applicable(value) and a.get("assessment") not in ("OK", "NOK"):
-                    errors.append(key + ": escolha OK, NOK ou N/A")
+                    errors.append(code + ": escolha OK, NOK ou N/A")
                 if item.get("reading_required") and value.upper() in ("OK", "NOK"):
-                    errors.append(key + ": falta valor medido")
+                    errors.append(code + ": falta valor medido")
                 if not item.get("notes_disabled") and (value == "NOK" or a.get("assessment") == "NOK") and not a.get("notes", "").strip():
-                    errors.append(key + ": NOK precisa de observação")
+                    errors.append(code + ": NOK precisa de observação")
                 test_na = not_applicable(value) and not (item.get("assessment_required") and a.get("assessment"))
                 if item.get("na_notes_required") and test_na and not a.get("notes", "").strip():
-                    errors.append(key + ": N/A precisa de observação")
+                    errors.append(code + ": N/A precisa de observação")
                 if (
-                    item["photo_required"]
+                    item.get("photo_required", False)
                     and (item.get("photo_always") or not test_na)
                     and not any(p["checkpoint"] == key and not p["mime"].startswith("video/") for p in photos)
                 ):
-                    errors.append(key + ": falta fotografia")
+                    errors.append(code + ": falta fotografia")
             if errors:
                 raise HTTPException(422, {"message": "Checklist incompleta", "items": errors})
         check_payload_size(body.payload)
@@ -1446,12 +1539,11 @@ def create_app(url=None, bootstrap=True):
         uuid_check(rid)
         lock_catalogue(db)
         report = report_access(db, u, rid)
-        # Only the synchronized answers can be submitted on behalf of the owner.
-        # The same revision is rechecked under the report lock before validation.
+        # Read the synchronized answers only after checking the locked revision.
         closure = ReportInput(
             charger_id=report.charger_id, base_revision=body.base_revision,
             checklist_version=TEMPLATE["version"], status="closed",
-            payload={**report.payload, "started": report.started, "finished": now()},
+            payload={},
         )
         return write_report(rid, closure, u, db, admin_close=True)
 
@@ -1523,6 +1615,11 @@ def create_app(url=None, bootstrap=True):
                 )
             if r.status == "closed":
                 raise HTTPException(409, "Report fechado é imutável; crie nova intervenção")
+            if admin_close:
+                # Match the owner's GET before validation migrates the stored form.
+                # Raw historical answers can have different IDs or null text fields.
+                projected = corrected_draft_payload(r.payload, r.template, r.status)
+                body.payload = {**projected, "started": r.started, "finished": now()}
         else:
             # One field draft per planned visit. Keep ordinary unplanned contract
             # work independent. Exact retries still use the existing report above.
@@ -1629,28 +1726,41 @@ def create_app(url=None, bootstrap=True):
             audit(db, u, "report." + body.status, rid)
         db.refresh(r)
         out = report_json(db, r)
+        if body.status == "closed":
+            revisions.record(db, r, out, u.id, "closed")
         db.commit()
         return out
 
-    @app.post("/api/reports/{rid}/times")
-    def change_report_times(rid: str, body: ReportTimes, u=Depends(admin), db=Depends(db_dep)):
-        """Correct just the instants, keeping the closed report, evidence and visit intact."""
+    def lock_closed_report(db, u, rid):
+        """Serialize date edits and restores with correction, closure and deletion."""
         uuid_check(rid)
         lock_catalogue(db)
         source = report_access(db, u, rid)
         corrections.lock_charger(db, source.charger_id)
         report = db.scalar(select(Report).where(Report.id == rid).with_for_update()
                            .execution_options(populate_existing=True))
-        if not report or report.status != "closed" or report.revision != body.base_revision:
+        if not report or report.status != "closed":
             raise HTTPException(409, "O report mudou ou não está fechado. Atualize antes de editar.")
+        return report
+
+    def require_no_open_correction(db, rid):
         if db.scalar(select(ReportCorrection.id).where(
                 ReportCorrection.source_id == rid, ReportCorrection.state == "editing").limit(1)):
-            raise HTTPException(409, "Conclua ou cancele a correção em curso antes de editar as datas.")
+            raise HTTPException(409, "Conclua ou cancele a correção em curso antes de alterar o report.")
+
+    @app.post("/api/reports/{rid}/times")
+    def change_report_times(rid: str, body: ReportTimes, u=Depends(admin), db=Depends(db_dep)):
+        """Correct just the instants, keeping the closed report, evidence and visit intact."""
+        report = lock_closed_report(db, u, rid)
+        require_no_open_correction(db, rid)
+        if report.revision != body.base_revision:
+            raise HTTPException(409, "O report mudou ou não está fechado. Atualize antes de editar.")
         before = {"started": report.started, "finished": report.finished}
         after = {key: report_time(body.model_dump(), key) for key in before}
         corrections.checked_times(after)
         if before == after:
             return report_json(db, report)
+        previous = revisions.baseline(db, report, report_json)
         payload = {**report.payload, **after}
         check_payload_size(payload)
         result = db.execute(
@@ -1666,6 +1776,7 @@ def create_app(url=None, bootstrap=True):
         })
         db.refresh(report)
         out = report_json(db, report)
+        revisions.record(db, report, out, u.id, "times", previous)
         db.commit()
         return out
 
@@ -1687,13 +1798,15 @@ def create_app(url=None, bootstrap=True):
         corrections.lock_report_users(db, rid)
         lock_catalogue(db)
         report = report_access(db, u, rid)
-        report, accepted = corrections.commit(db, u, report, body, validate_report_payload, TEMPLATE)
-        if accepted:
+        report, previous = corrections.commit(db, u, report, body, validate_report_payload, TEMPLATE, report_json)
+        if previous:
             correction = db.get(ReportCorrection, report.id)
             db.execute(update(work_orders.WorkItem).where(work_orders.WorkItem.report_id == correction.source_id)
                        .values(report_id=report.id))
             audit(db, u, "report.correction.commit", report.id)
         result = report_json(db, report)
+        if previous:
+            revisions.record(db, report, result, u.id, "correction", previous)
         db.commit()
         return result
 
@@ -1711,6 +1824,9 @@ def create_app(url=None, bootstrap=True):
 
     def change_draft_owner(db, report, owner_id, actor):
         # Both ownership actions use the same revision advance and history record.
+        # Both /owner and an intervention handoff hold the report lock here.
+        if blocker := work_orders.handoff_blocker(report):
+            raise HTTPException(409, blocker)
         old_owner = report.owner_id
         changed = db.execute(
             update(Report)
@@ -1792,6 +1908,11 @@ def create_app(url=None, bootstrap=True):
                 403, "Só pode apagar os seus rascunhos; reports fechados exigem administrador"
             )
         if isinstance(r, DeletedReport):
+            # A correction also retires the old UUID. An offline administrator
+            # must see its live successor before confirming a permanent deletion.
+            _, detail = corrections.replaced_detail(db, rid)
+            if isinstance(detail, dict):
+                raise HTTPException(410, detail)
             return {"id": rid, "deleted": True}
         if u.role != "admin":
             work_orders.require_editable_visit(db, rid)
@@ -1821,6 +1942,7 @@ def create_app(url=None, bootstrap=True):
         if claimed.rowcount != 1:
             raise HTTPException(409, "Report alterado durante a remoção; dados conservados")
         db.execute(delete(Photo).where(Photo.report_id == rid))
+        revisions.purge_report(db, r)
         db.add(
             DeletedReport(id=r.id, charger_id=r.charger_id, owner_id=r.owner_id, status=r.status)
         )
@@ -1854,6 +1976,10 @@ def create_app(url=None, bootstrap=True):
             mime = inspect_evidence(data)
         except InvalidImage as error:
             raise HTTPException(422, str(error))
+        incomplete_image = (
+            (mime == "image/png" and not complete_png_end(data))
+            or (mime == "image/jpeg" and not complete_jpeg_end(data))
+        )
         sha = hashlib.sha256(data).hexdigest()
         # Inspect bytes before taking the writer reservation. Recheck the grant,
         # revision and draft state under the same lock as closure and planning.
@@ -1881,8 +2007,10 @@ def create_app(url=None, bootstrap=True):
             raise HTTPException(422, "Checkpoint inválido")
         # Compare identity columns only; do not load the stored image for a retry.
         existing = db.execute(
-            select(Photo.report_id, Photo.checkpoint, Photo.digest).where(Photo.id == pid)
+            select(Photo.report_id, Photo.checkpoint, Photo.digest, Photo.replacement_receipt)
+            .where(Photo.id == pid)
         ).first()
+        receipt = {"replaces_id": replaces_id, "base_revision": base_revision}
         if existing:
             if (
                 existing.report_id != rid
@@ -1891,17 +2019,31 @@ def create_app(url=None, bootstrap=True):
             ):
                 raise HTTPException(409, "ID de fotografia já utilizado")
             if replaces_id is not None:
+                # A replacement advances the base once. A later revision may
+                # include edits the retrying device has never received.
+                if r.revision != base_revision + 1:
+                    raise HTTPException(409, "O report mudou após a substituição da fotografia")
+                # A separate upload and deletion can leave identical evidence.
+                # Require the old ID and base that actually produced this photo.
+                if existing.replacement_receipt != receipt:
+                    raise HTTPException(409, "A substituição não corresponde à fotografia enviada")
                 if db.scalar(select(Photo.id).where(Photo.id == replaces_id)) is not None:
                     raise HTTPException(409, "A substituição da fotografia ainda não foi confirmada")
                 return {"id": pid, "digest": sha, "replaced_id": replaces_id, "revision": r.revision}
             db.commit()  # Also retain any migration needed for this exact retry.
             return {"id": pid, "digest": sha}
+        # Preserve retries of older accepted files, but never let a truncated
+        # image claim a new ID and prevent a subsequent complete upload.
+        if incomplete_image:
+            raise HTTPException(422, "Imagem inválida")
+        if checkpoint in historical_keys(r.template):
+            raise HTTPException(409, "As evidências históricas são apenas de leitura")
         if r.status == "closed":
             raise HTTPException(409, "Report fechado")
         if r.revision != base_revision:
             raise HTTPException(409, "Revisão alterada antes do envio da fotografia")
         count, total = db.execute(
-            select(func.count(Photo.id), func.coalesce(func.sum(func.length(Photo.data)), 0)).where(
+            select(func.count(Photo.id), func.coalesce(func.sum(Photo.byte_size()), 0)).where(
                 Photo.report_id == rid
             )
         ).one()
@@ -1916,7 +2058,7 @@ def create_app(url=None, bootstrap=True):
         )
         if replaces_id is not None:
             original = db.execute(
-                select(Photo.checkpoint, Photo.created, func.length(Photo.data).label("size")).where(
+                select(Photo.checkpoint, Photo.created, Photo.byte_size().label("size")).where(
                     Photo.id == replaces_id, Photo.report_id == rid
                 )
             ).first()
@@ -1931,6 +2073,7 @@ def create_app(url=None, bootstrap=True):
             # A crop or rotation replaces the attachment in place. Keep its
             # position in the report and exports even though the bytes get a new ID.
             photo.created = original.created
+            photo.replacement_receipt = receipt
             count -= 1
             total -= original.size
         if count >= 200 or total + len(data) > 400 * 1024 * 1024:
@@ -1977,7 +2120,7 @@ def create_app(url=None, bootstrap=True):
             raise HTTPException(409, "Só é possível remover fotografias de reports em rascunho")
         # Removing an attachment (including an inherited correction copy) needs
         # only its identity and owning report. Keep its binary in the database.
-        p = db.get(Photo, pid, options=[load_only(Photo.report_id)])
+        p = db.get(Photo, pid, options=[load_only(Photo.report_id, Photo.checkpoint)])
         if p and p.report_id != rid:
             raise HTTPException(404, "Fotografia inexistente neste report")
         if r.revision != base_revision:
@@ -1988,6 +2131,14 @@ def create_app(url=None, bootstrap=True):
         # acknowledge newer report answers the client has never received.
         if not p:
             return {"id": pid, "deleted": True, "revision": base_revision}
+        # GET projects all pre-v6 correction evidence into ANT before the
+        # first write. A pending delete can still carry its old photo ID.
+        editing_legacy = False
+        if r.template.get("version", 0) < 6:
+            correction = db.get(ReportCorrection, rid)
+            editing_legacy = correction is not None and correction.state == "editing"
+        if editing_legacy or p.checkpoint in historical_keys(r.template):
+            raise HTTPException(409, "As evidências históricas são apenas de leitura")
         # A direct removal from a correction draft can still have a current or
         # historical signature pointing at the cloned PNG. Unlink it in the
         # same revision as the attachment so readers get a consistent draft.
@@ -2026,7 +2177,7 @@ def create_app(url=None, bootstrap=True):
         from .downloads import byte_range
         try:
             report = report_access(db, u, rid)
-            p = db.execute(select(Photo.mime, Photo.digest, func.length(Photo.data).label("size"))
+            p = db.execute(select(Photo.mime, Photo.digest, Photo.byte_size().label("size"))
                 .where(Photo.id == pid, Photo.report_id == rid)).first()
             if not p:
                 raise HTTPException(404, "Fotografia inexistente")
@@ -2044,7 +2195,7 @@ def create_app(url=None, bootstrap=True):
             db.close()
             def load():
                 with Factory() as source_db:
-                    return source_db.scalar(select(Photo.data).where(Photo.id == pid, Photo.report_id == rid))
+                    return revisions.read_photo(source_db, pid, rid)
             try:
                 lease = evidence_cache.acquire((rid, pid, p.digest, p.size), p.size, load)
             except FileNotFoundError:
@@ -2089,10 +2240,75 @@ def create_app(url=None, bootstrap=True):
             raise HTTPException(409, "Conclua o report antes de exportar PDF ou ZIP.")
         return report
 
+    # Use the current report for permission and series lookup on every call.
+    # Superseded UUIDs keep their existing 410 response and cannot grant access.
+    @app.get("/api/reports/{rid}/revisions")
+    def list_revisions(rid: str, u=Depends(admin), db=Depends(db_dep)):
+        report = closed_export_report(db, u, rid)
+        head = revisions.latest(db, rid)
+        if not head:
+            return [dict(number=1, created=report.updated, kind="baseline", report_id=rid,
+                         revision=report.revision, form_version=report.template.get("version", 0))]
+        rows = db.scalars(select(ReportRevision).where(ReportRevision.series_id == head.series_id)
+                          .order_by(ReportRevision.number.desc()))
+        return [revisions.summary(row) for row in rows]
+
+    @app.post("/api/reports/{rid}/revisions/{number}/restore")
+    def restore_revision(rid: str, number: int, body: AdminReportRevision,
+                         u=Depends(admin), db=Depends(db_dep)):
+        corrections.desktop_admin(db, u)
+        report = lock_closed_report(db, u, rid)
+        head = revisions.latest(db, rid)
+        if report.revision != body.base_revision:
+            # Only acknowledge a lost response while that very restore is
+            # still current. A different target or later write is a conflict.
+            if (head and head.kind == "restore" and head.actor_id == u.id
+                    and head.restored_from == number
+                    and report.revision == head.sync_revision == body.base_revision + 1):
+                return report_json(db, report)
+            raise HTTPException(409, "O report mudou. Atualize antes de restaurar.")
+        # A working copy blocks a new write, but does not change the
+        # locked revision or prevent recovery of a lost response above.
+        require_no_open_correction(db, rid)
+        revisions.restore(db, report, head, number)
+        result = report_json(db, report)
+        restored = revisions.record(db, report, result, u.id, "restore", head, restored_from=number)
+        audit(db, u, "report.restore", rid, {"restored_from": number, "number": restored.number,
+                                            "revision": report.revision})
+        db.commit()
+        return result
+
+    def revision_document(db, report, number):
+        head = revisions.latest(db, report.id)
+        if not head and number == 1:
+            return report_json(db, report), None
+        row = db.get(ReportRevision, (head.series_id, number)) if head else None
+        if not row:
+            raise HTTPException(404, "Revisão inexistente")
+        return row.document, row.series_id
+
+    @app.get("/api/reports/{rid}/revisions/{before}/compare/{after}")
+    def compare_revisions(rid: str, before: int, after: int, u=Depends(admin), db=Depends(db_dep)):
+        corrections.desktop_admin(db, u)
+        if before == after or min(before, after) < 1 or max(before, after) > 2147483647:
+            raise HTTPException(422, "Selecione duas revisões diferentes.")
+        report = closed_export_report(db, u, rid)
+        left, _ = revision_document(db, report, before)
+        right, _ = revision_document(db, report, after)
+        return dict(before=before, after=after, revision=report.revision,
+                    changes=compare_documents(left, right))
+
+    @app.get("/api/reports/{rid}/revisions/{number}")
+    def get_revision(rid: str, number: int, u=Depends(admin), db=Depends(db_dep)):
+        report = closed_export_report(db, u, rid)
+        document, _ = revision_document(db, report, number)
+        return document
+
     # Stage originals one BLOB at a time, then retain only metadata/private paths
     # while rendering. Never keep every photograph of the report in memory.
     class ExportPhoto:
-        def __init__(self, db, row, cache=None):
+        def __init__(self, db, row, cache=None, series_id=None):
+            self._key = revisions.media_key(series_id, row.digest) if series_id else None
             self._db = db
             self.id = row.id
             self.checkpoint = row.checkpoint
@@ -2107,7 +2323,10 @@ def create_app(url=None, bootstrap=True):
                     # Never reopen a closed Session after releasing the snapshot
                     # locks: the original may already have been replaced/deleted.
                     raise MissingEvidence("Evidência temporária em falta durante a exportação; tente novamente")
-                data = self._db.scalar(select(Photo.data).where(Photo.id == self.id))
+                if self._key:
+                    data = self._db.scalar(select(ReportMedia.data).where(ReportMedia.id == self._key))
+                else:
+                    data = revisions.read_photo(self._db, self.id)
                 if data is None:
                     raise MissingEvidence("Fotografia em falta durante a exportação; tente novamente")
                 self._cached_path.write_bytes(data)
@@ -2117,7 +2336,7 @@ def create_app(url=None, bootstrap=True):
         def data(self):
             if self._cached_path is not None:
                 return self.source_path.read_bytes()
-            return self._db.scalar(select(Photo.data).where(Photo.id == self.id))
+            return revisions.read_photo(self._db, self.id)
 
         def detach(self, *, stage_original):
             # A PDF lists videos by metadata. Only stage their bytes for ZIP.
@@ -2136,12 +2355,20 @@ def create_app(url=None, bootstrap=True):
             )
         ]
 
-    def export_snapshot(db, user, rid, cache, *, include_video_bytes):
+    def export_snapshot(db, user, rid, cache, *, include_video_bytes, number=None):
         """Freeze one consistent export, then release DB locks before rendering."""
         try:
             report = closed_export_report(db, user, rid)
-            document = report_json(db, report)
-            photos = export_photos(db, rid, cache)
+            if number is None:
+                document, series_id = report_json(db, report), None
+            else:
+                document, series_id = revision_document(db, report, number)
+            if series_id:
+                from types import SimpleNamespace
+                photos = [ExportPhoto(db, SimpleNamespace(**row), cache, series_id)
+                          for row in document["photos"]]
+            else:
+                photos = export_photos(db, rid, cache)
             for photo in photos:
                 photo.detach(stage_original=include_video_bytes or not photo.mime.startswith("video/"))
             return document, photos
@@ -2153,11 +2380,18 @@ def create_app(url=None, bootstrap=True):
     # Render from the stored report snapshot and checklist, not today's imported charger details.
     @app.get("/api/reports/{rid}/pdf")
     def pdf(rid: str, _slot=Depends(export_admission), u=Depends(user_dep), db=Depends(db_dep)):
+        return render_pdf(rid, u, db)
+
+    @app.get("/api/reports/{rid}/revisions/{number}/pdf")
+    def revision_pdf(rid: str, number: int, _slot=Depends(export_admission), u=Depends(admin), db=Depends(db_dep)):
+        return render_pdf(rid, u, db, number)
+
+    def render_pdf(rid, u, db, number=None):
         from .pdf_report import build_pdf
 
         try:
             with TemporaryDirectory(prefix="lem-pdf-") as cache:
-                doc, photos = export_snapshot(db, u, rid, cache, include_video_bytes=False)
+                doc, photos = export_snapshot(db, u, rid, cache, include_video_bytes=False, number=number)
                 document = build_pdf(doc, photos)
         except MissingEvidence as error:
             raise HTTPException(409, str(error))
@@ -2172,6 +2406,13 @@ def create_app(url=None, bootstrap=True):
     # ZIP contains PDF, report JSON and original image bytes arranged by checkpoint.
     @app.get("/api/reports/{rid}/bundle")
     def bundle(rid: str, _slot=Depends(export_admission), u=Depends(user_dep), db=Depends(db_dep)):
+        return render_bundle(rid, u, db)
+
+    @app.get("/api/reports/{rid}/revisions/{number}/bundle")
+    def revision_bundle(rid: str, number: int, _slot=Depends(export_admission), u=Depends(admin), db=Depends(db_dep)):
+        return render_bundle(rid, u, db, number)
+
+    def render_bundle(rid, u, db, number=None):
         from .pdf_report import build_pdf
 
         spool = SpooledTemporaryFile(max_size=16 * 1024 * 1024)
@@ -2179,7 +2420,7 @@ def create_app(url=None, bootstrap=True):
             # Fetch each original from the DB once; the PDF worker and ZIP reuse
             # the detached snapshot even if a correction replaces the source.
             with TemporaryDirectory(prefix="lem-bundle-") as cache:
-                doc, photos = export_snapshot(db, u, rid, cache, include_video_bytes=True)
+                doc, photos = export_snapshot(db, u, rid, cache, include_video_bytes=True, number=number)
                 size = write_bundle(spool, doc, photos, build_pdf(doc, photos))
         except MissingEvidence as error:
             spool.close()

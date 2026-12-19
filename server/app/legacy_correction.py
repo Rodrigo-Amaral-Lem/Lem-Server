@@ -17,7 +17,9 @@ def project(template, payload, photos, snapshot, current_template):
     items = {item["id"]: item for section in template.get("sections", [])
              for item in section.get("items", [])}
     previous = payload.get("answers", {})
-    keys = sorted(set(previous) | {photo["checkpoint"] for photo in photos})
+    # Keep the old numbering of answered rows stable and append blank ones.
+    recorded = set(previous) | {photo["checkpoint"] for photo in photos}
+    keys = sorted(recorded) + sorted(set(items) - recorded)
     answers, historical_items, mapping = {}, [], {}
     for number, old_key in enumerate(keys, 1):
         key = f"ANT.{number:03d}"
@@ -26,8 +28,10 @@ def project(template, payload, photos, snapshot, current_template):
         old = old if isinstance(old, dict) else {}
         label = items.get(old_key, {}).get("label", old_key)
         assessment = old.get("assessment", "")
+        origin = dict(archived=True, archive_version=template.get("version"),
+                      original_code=old_key, original_item=deepcopy(items.get(old_key, {})))
         historical_items.append(dict(
-            id=key, kind="notes", optional=True, photo_required=False,
+            **origin, id=key, display_code=key, kind="notes", optional=True, photo_required=False,
             label=f"{old_key} — {label} — Resposta anterior",
             help=f"Avaliação anterior: {assessment}" if assessment else ""))
         answers[key] = {"value": "", "notes": old.get("value", ""),
@@ -35,7 +39,8 @@ def project(template, payload, photos, snapshot, current_template):
                                             if k not in ("value", "notes")}}
         if old.get("notes"):
             note_key = key + ".OBS"
-            historical_items.append(dict(id=note_key, kind="notes", optional=True, photo_required=False,
+            historical_items.append(dict(
+                **origin, id=note_key, display_code=note_key, kind="notes", optional=True, photo_required=False,
                 label=f"{old_key} — {label} — Observação anterior"))
             answers[note_key] = {"value": "", "notes": old["notes"]}
     if historical_items:

@@ -18,6 +18,7 @@ import uuid
 import warnings
 import math
 from pathlib import Path
+from fastapi import HTTPException
 from sqlalchemy import select, delete, update, func
 from sqlalchemy.exc import IntegrityError
 from .stations import lock_catalogue, get_or_create_station
@@ -384,6 +385,12 @@ def console_actor(db):
     return db.scalar(select(User.id).where(User.role == "system").limit(1))
 
 
+def report_evidence(db, report_id):
+    """Compare attachment identities without reading the uploaded files."""
+    return db.execute(select(Photo.id, Photo.digest).where(Photo.report_id == report_id)
+                      .order_by(Photo.id)).all()
+
+
 def report_commands(db, args):
     if args.action in ("list", "show"):
         query = (
@@ -411,16 +418,22 @@ def report_commands(db, args):
     if args.action == "delete":
         preview = need(db, Report, args.report)
         confirmed_revision, confirmed_status = preview.revision, preview.status
-        confirm(
-            f"report {preview.id} ({preview.status}); fotografias incluídas; eliminação definitiva"
-        )
+        # Ordinary uploads leave the revision unchanged. Remember the evidence
+        # and release the preview transaction while the operator decides.
+        confirmed_evidence = report_evidence(db, preview.id)
         db.rollback()
+        confirm(
+            f"report {args.report} ({confirmed_status}); fotografias incluídas; eliminação definitiva"
+        )
     owner = account(db, args.owner, lock="read") if args.action == "owner" else None
     r = locked_report(db, args.report, transferring=args.action == "owner")
     correction = db.get(ReportCorrection, r.id)
     if args.action == "owner":
         if correction and correction.state == "editing":
             raise ValueError("Cópia de correção em curso: cancele a cópia antes de transferir a propriedade")
+        if r.owner_id != owner.id:
+            if blocker := work_orders.handoff_blocker(r):
+                raise ValueError(blocker)
         cid = need(db, Charger, r.charger_id).contract_id
         if owner.role not in ACTIVE:
             raise ValueError("Selecione um técnico ou administrador para receber o relatório.")
@@ -449,7 +462,8 @@ def report_commands(db, args):
             audit(db, "report.owner", r.id)
         return dict(id=r.id, owner_id=owner.id, revision=r.revision, status=r.status)
     if args.action == "delete":
-        if r.revision != confirmed_revision or r.status != confirmed_status:
+        if (r.revision != confirmed_revision or r.status != confirmed_status
+                or report_evidence(db, r.id) != confirmed_evidence):
             raise ValueError(
                 "Report alterado durante a confirmação; consulte a versão atual e confirme novamente"
             )
@@ -463,7 +477,16 @@ def report_commands(db, args):
             raise ValueError("Report alterado durante a remoção; dados conservados")
         if correction and correction.state == "editing":
             correction.state = "cancelled"
+        from .revisions import purge_report
         db.execute(delete(Photo).where(Photo.report_id == r.id))
+        try:
+            purge_report(db, r)
+        except HTTPException as error:
+            # A competing administrator's older working copy may still share
+            # this series' evidence. Roll back and keep the console usable.
+            if error.status_code != 409:
+                raise
+            raise ValueError(error.detail) from error
         db.add(
             DeletedReport(id=r.id, charger_id=r.charger_id, owner_id=r.owner_id, status=r.status)
         )

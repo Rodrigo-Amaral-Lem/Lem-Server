@@ -110,26 +110,55 @@ function renderReport(report, styles, host) {
     var sections = (report.template.sections || []).filter(function(section) { return (section.items || []).length; });
     if (sections.length) next();
     var questionStartHeight = 52;
+    // A copy group can move, split or share a section with another group.
+    // Only older forms without group metadata depend on the section ID.
+    function hasGroup(section, group) {
+        return section.id !== "ANT" && section.items.some(function(item) { return item.copy_group === group; });
+    }
+    var origins = [];
+    function addOrigin(group, origin, prefix) {
+        if (!origin) return;
+        var explicit = sections.some(function(section) { return hasGroup(section, group); });
+        origins.push({
+            group: group, explicit: explicit,
+            caption: prefix + str(origin.source_station_id) + " · " + host.date(origin.copied_at || "")
+        });
+    }
+    addOrigin("MAN", payload.measurement_copy, "Medições copiadas de ");
+    addOrigin("QVE", payload.qve_copy, "QVE copiado de ");
     sections.forEach(function(section) {
-        var origin = section.id === "MAN" ? payload.measurement_copy : section.id === "QVE" ? payload.qve_copy : null;
-        var originText = origin ? (section.id === "MAN" ? "Medições copiadas de " : "QVE copiado de ") +
-                                  str(origin.source_station_id) + " · " + host.date(origin.copied_at || "") : "";
+        var originText = origins.filter(function(origin) {
+            return origin.explicit ? hasGroup(section, origin.group) : section.id === origin.group;
+        }).map(function(origin) { return origin.caption; }).join("\n");
         var originHeight = originText ? host.wrap(originText, width, 9, false).length * 14 + 3 : 0;
         heading(section.title, originHeight + questionStartHeight);
         if (originText) text(originText);
         (section.items || []).forEach(function(item) {
             var id = item.id, answer = answers[id] || {}, raw = str(answer.value), label = connectorText(item.label);
+            // The saved display code can change independently of answers and media.
+            var code = item.display_code || id;
             var notes = str(answer.notes);
             // Present the new spelling in older reports while retaining custom
             // observations and the stored historical answers as entered.
-            if (id === "EST.15") {
+            var historicalRow = section.id === "ANT";
+            if (historicalRow) label = str(item.label);
+            if (!historicalRow && id === "EST.15") {
                 label = label.replace("(POS)", "(TPM)");
                 if (notes === "Sem POS" && answer.suggested_notes === notes) notes = "Sem TPM";
             }
-            if (/^(MAN\.0[4-6]|PC02\.0[5-7])$/.test(id)) label = label.replace("380-420 V", "360-440 V");
-            if (/^(MAN\.0[7-9]|PC02\.(08|09|10))$/.test(id)) label = label.replace("200-250 V", "207-253 V");
-            room(questionStartHeight); text(id + " · " + label, 10, true);
-            if (item.kind === "notes") {
+            if (!historicalRow && /^(MAN\.0[4-6]|PC02\.0[5-7])$/.test(id)) label = label.replace("380-420 V", "360-440 V");
+            if (!historicalRow && /^(MAN\.0[7-9]|PC02\.(08|09|10))$/.test(id)) label = label.replace("200-250 V", "207-253 V");
+            room(questionStartHeight); text(code + " · " + label, 10, true);
+            if (historicalRow) {
+                var source = [item.original_code, item.original_section,
+                              item.archive_version ? "Checklist v" + item.archive_version : ""];
+                if (source.some(Boolean)) text(source.filter(Boolean).join(" · "));
+                // Preserve a frozen implicit time even when the answer field was absent.
+                var historicalValue = item.instantaneous_default && Measurements.instantaneous(raw) ? "Instantâneo" : raw;
+                if (historicalValue || !notes) text("Resposta: " + (historicalValue || "Sem resposta"));
+                if (item.measurement_unit) text("Unidade: " + item.measurement_unit);
+                if (item.help && item.original_item) text(item.help);
+            } else if (item.kind === "notes") {
                 if (raw.trim()) text(raw);
                 else if (!notes.trim()) text("Sem observações");
             } else {
@@ -142,12 +171,13 @@ function renderReport(report, styles, host) {
             if (answer.assessment) text("Avaliação: " + answer.assessment);
             if (notes.trim()) text("Observações: " + notes);
             var signature = (payload.signatures || {})[id];
-            var signatureCaption = signature ? "Assinatura de " + str(signature.signed_by) + " · " + host.date(signature.signed_at || "") : "";
+            var signaturePrefix = historicalRow ? "Assinatura histórica de " : "Assinatura de ";
+            var signatureCaption = signature ? signaturePrefix + str(signature.signed_by) + " · " + host.date(signature.signed_at || "") : "";
             (report.photos || []).filter(function(photo) { return photo.checkpoint === id; }).forEach(function(photo) {
-                if (str(photo.mime).indexOf("video/") === 0) { text("Evidência " + id + " · Vídeo (ficheiro incluído na exportação ZIP)"); return; }
+                if (str(photo.mime).indexOf("video/") === 0) { text("Evidência " + code + " · Vídeo (ficheiro incluído na exportação ZIP)"); return; }
                 var isSignature = signature && signature.photo_id === photo.id;
                 var historical = historicalSignatures[photo.id];
-                var caption = "Evidência " + id;
+                var caption = "Evidência " + code;
                 if (isSignature) {
                     caption = signatureCaption;
                     signatureCaption = "";

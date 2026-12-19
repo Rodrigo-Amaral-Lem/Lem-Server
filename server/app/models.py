@@ -9,6 +9,8 @@ import os, json, uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
     create_engine,
+    case,
+    func,
     String,
     Integer,
     Text,
@@ -22,6 +24,7 @@ from sqlalchemy import (
     select,
 )
 from .import_profiles import clean_station_details, is_contract_notes, normalize_contract_notes, normalize_station_power
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, relationship
 
 
@@ -533,7 +536,37 @@ class OwnershipTransfer(Base):
     created: Mapped[str] = mapped_column(String(50), default=now)
 
 
-# Original JPEG/PNG bytes live in the database; API projections exclude data unless needed.
+class ReportRevision(Base):
+    """Append-only closed documents. The sequence is independent of draft sync retries."""
+    __tablename__ = "report_revisions"
+    __table_args__ = (
+        UniqueConstraint("report_id", "sync_revision"),
+        Index("ix_report_revisions_charger", "charger_id"),
+    )
+    series_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[str] = mapped_column(String(36))
+    charger_id: Mapped[str] = mapped_column(ForeignKey("chargers.id"))
+    sync_revision: Mapped[int] = mapped_column(Integer)
+    restored_from: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    created: Mapped[str] = mapped_column(String(50))
+    actor_id: Mapped[str | None] = mapped_column(String(36))
+    form_version: Mapped[int] = mapped_column(Integer)
+    document: Mapped[dict] = mapped_column(JSON, deferred=True)
+
+
+class ReportMedia(Base):
+    """One immutable binary per SHA-256 in a report family, including superseded copies."""
+    __tablename__ = "report_media"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    series_id: Mapped[str] = mapped_column(String(36), index=True)
+    charger_id: Mapped[str] = mapped_column(ForeignKey("chargers.id"), index=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+
+
+# Existing drafts retain inline bytes. A closed document or correction can
+# reference the shared original without changing any public attachment ID.
 class Photo(Base):
     __tablename__ = "photos"
     __table_args__ = (Index("ix_photos_report", "report_id"),)
@@ -543,8 +576,36 @@ class Photo(Base):
     filename: Mapped[str] = mapped_column(String(250))
     mime: Mapped[str] = mapped_column(String(80))
     digest: Mapped[str] = mapped_column(String(64))
-    data: Mapped[bytes] = mapped_column(LargeBinary)
+    inline_data: Mapped[bytes] = mapped_column("data", LargeBinary)
+    media_id: Mapped[str | None] = mapped_column(ForeignKey("report_media.id"))
+    # Only the uploaded attachment owns its receipt. A correction or restore
+    # creates fresh metadata and must not acknowledge an earlier upload.
+    replacement_receipt: Mapped[dict | None] = mapped_column(JSON)
+    shared: Mapped[ReportMedia | None] = relationship(viewonly=True)
     created: Mapped[str] = mapped_column(String(50), default=now)
+
+    @hybrid_property
+    def data(self):
+        return self.shared.data if self.media_id else self.inline_data
+
+    @data.setter
+    def data(self, value):
+        self.inline_data = value
+        self.media_id = None
+
+    @data.expression
+    def data(cls):
+        original = select(ReportMedia.data).where(ReportMedia.id == cls.media_id).correlate(cls)
+        return case((cls.media_id.is_(None), cls.inline_data), else_=original.scalar_subquery())
+
+    @data.update_expression
+    def data(cls, value):
+        return [(cls.inline_data, value), (cls.media_id, None)]
+
+    @classmethod
+    def byte_size(cls):
+        size = select(func.length(ReportMedia.data)).where(ReportMedia.id == cls.media_id).correlate(cls)
+        return case((cls.media_id.is_(None), func.length(cls.inline_data)), else_=size.scalar_subquery())
 
 
 class ImportBatch(Base):
@@ -597,6 +658,41 @@ def add_schema_column(engine, table, column, definition):
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             if not any(c["name"] == column for c in inspect(connection).get_columns(table)):
                 connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def protect_report_history(engine):
+    """Only inserts and the existing explicit retention purge may change history."""
+    with engine.begin() as connection:
+        if engine.dialect.name == "postgresql":
+            # Serialize repeated startup of multiple API workers.
+            connection.exec_driver_sql("SELECT pg_advisory_xact_lock(174923615)")
+            connection.exec_driver_sql("""
+                CREATE OR REPLACE FUNCTION lem_reject_history_update() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Immutable report history';
+                END;
+                $$
+            """)
+        for table in ("report_revisions", "report_media"):
+            name = f"immutable_{table}"
+            if engine.dialect.name == "sqlite":
+                connection.exec_driver_sql(f"""
+                    CREATE TRIGGER IF NOT EXISTS {name} BEFORE UPDATE ON {table}
+                    BEGIN SELECT RAISE(ABORT, 'Immutable report history'); END
+                """)
+            elif engine.dialect.name == "postgresql":
+                connection.exec_driver_sql(f"""
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                                       WHERE tgrelid = '{table}'::regclass AND tgname = '{name}') THEN
+                            CREATE TRIGGER {name} BEFORE UPDATE ON {table}
+                                FOR EACH ROW EXECUTE FUNCTION lem_reject_history_update();
+                        END IF;
+                    END;
+                    $$
+                """)
 
 
 def migrate_correction_identity(engine):
@@ -653,6 +749,10 @@ def database(url=None):
     Base.metadata.create_all(engine)
     add_schema_column(engine, Audit.__tablename__, "details", "JSON")
     migrate_correction_identity(engine)
+    add_schema_column(engine, "photos", "media_id", "VARCHAR(64) REFERENCES report_media(id)")
+    add_schema_column(engine, "photos", "replacement_receipt", "JSON")
+    add_schema_column(engine, "report_revisions", "restored_from", "INTEGER")
+    protect_report_history(engine)
     # Old results retain the started-order interpretation used by earlier releases.
     add_schema_column(engine, WorkItem.__tablename__, "resolved_before_start", "BOOLEAN NOT NULL DEFAULT FALSE")
     migrate_stations(engine)

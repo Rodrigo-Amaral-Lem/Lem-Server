@@ -4,6 +4,8 @@
 """Validate drawn/imported PNG signature references without embedding image bytes in JSON."""
 from datetime import datetime
 
+from .checklist import display_code
+
 
 def validate_extras(payload, items, photos=None):
     signatures = payload.get('signatures', {})
@@ -21,8 +23,8 @@ def validate_extras(payload, items, photos=None):
         ):
             raise ValueError('Imagem da assinatura histórica em falta ou inválida')
         for key, item in items.items():
-            if item.get('signature_required') and key not in signatures:
-                raise ValueError(key + ': falta assinatura do técnico')
+            if not item.get('archived') and item.get('signature_required') and key not in signatures:
+                raise ValueError(display_code(item) + ': falta assinatura do técnico')
     for key, signature in signatures.items():
         if key not in items or not items[key].get('supports_signature') or not isinstance(signature, dict):
             raise ValueError('Item de assinatura inválido')

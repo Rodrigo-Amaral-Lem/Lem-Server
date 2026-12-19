@@ -5,6 +5,7 @@ from app.main import TEMPLATE
 """Evidence completeness and resource admission under overlapping requests."""
 
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from threading import Event
@@ -12,11 +13,13 @@ from types import SimpleNamespace
 import importlib
 import uuid
 import pytest
+from PIL import Image
 from app.exports import MissingEvidence, write_bundle
 from app.images import inspect_image
+from app.models import Photo
 from app.pdf_report import build_pdf
 from test_workflow import setup, upload, answers, add_signature
-from test_bug_regressions import _report, _jpeg
+from test_bug_regressions import _report, _jpeg, _png
 
 
 def test_missing_original_aborts_archive_and_pdf():
@@ -73,6 +76,125 @@ def make_report(client, headers, contract, closed=False):
             "base_revision": 1, "status": "closed", "payload": payload})
         assert result.status_code == 200, result.text
     return rid
+
+
+def test_partial_camera_jpeg_does_not_claim_the_photo_id(setup):
+    client, headers, contract, app = setup
+    rid = make_report(client, headers, contract)
+    photo_id = str(uuid.uuid4())
+    path = f"/api/reports/{rid}/photos/{photo_id}"
+
+    def send(data):
+        return client.put(
+            path, headers=headers,
+            data={"checkpoint": "SEG.01", "base_revision": "1"},
+            files={"file": ("São João — Field.jpg", data, "image/jpeg")},
+        )
+
+    # A partially restored file can retain its size and decode in Pillow.
+    # An embedded preview has an end marker of its own.
+    image = Image.new("RGB", (320, 240), "#aaccee")
+    stream = BytesIO()
+    image.save(stream, format="JPEG")
+    original = stream.getvalue()
+    legacy = original[:-2] + b"\x00\x00"
+    preview = _jpeg((16, 16))
+    segment = b"\xff\xe2" + (len(preview) + 2).to_bytes(2, "big") + preview
+    for damaged in (original[:-2], legacy, legacy[:2] + segment + legacy[2:]):
+        assert send(damaged).status_code == 422
+
+    # Progressive scans, previews and trailing camera metadata are valid.
+    stream = BytesIO()
+    image.save(stream, format="JPEG", progressive=True)
+    progressive = stream.getvalue()
+    complete = progressive[:2] + segment + progressive[2:] + b"\x00\x00"
+    accepted = send(complete)
+    assert accepted.status_code == 200
+    assert send(complete).json() == accepted.json()
+    assert client.get(path, headers=headers).content == complete
+
+    # A retry of bytes already accepted by an older server must still work.
+    with app.state.factory() as db:
+        photo = db.get(Photo, photo_id)
+        photo.data = legacy
+        photo.digest = sha256(legacy).hexdigest()
+        db.commit()
+    assert send(legacy).status_code == 200
+    assert client.get(path, headers=headers).content == legacy
+
+
+def test_interrupted_final_replacement_field_does_not_create_an_extra_photo(setup):
+    client, headers, contract, app = setup
+    report = f"/api/reports/{make_report(client, headers, contract)}"
+    original = str(uuid.uuid4())
+    replacement = str(uuid.uuid4())
+    fields = {"checkpoint": "EST.01", "base_revision": "1"}
+    assert client.put(
+        f"{report}/photos/{original}", headers=headers, data=fields,
+        files={"file": ("original.jpg", _jpeg((8, 8)), "image/jpeg")},
+    ).status_code == 200
+
+    # A transport can terminate cleanly even though the multipart producer
+    # never wrote the closing delimiter after the last, optional field.
+    request = client.build_request(
+        "PUT", f"{report}/photos/{replacement}", headers=headers, data=fields,
+        files=[("file", ("new.jpg", _jpeg((16, 16)), "image/jpeg")),
+               ("replaces_id", (None, original))],
+    )
+    body = request.read()
+    partial = body.rsplit(b"\r\n--", 1)[0]
+    invalid = {**headers, "Content-Type": "multipart/form-data; boundary="}
+    assert client.put(request.url, headers=invalid, content=body).status_code == 400
+    content_headers = {**headers, "Content-Type": request.headers["Content-Type"]}
+    assert client.put(request.url, headers=content_headers, content=partial).status_code == 400
+    current = client.get(report, headers=headers).json()
+    assert current["revision"] == 1
+    assert [photo["id"] for photo in current["photos"]] == [original]
+
+    assert client.send(request).status_code == 200
+    current = client.get(report, headers=headers).json()
+    assert current["revision"] == 2
+    assert [photo["id"] for photo in current["photos"]] == [replacement]
+
+
+def test_partial_png_does_not_claim_the_photo_id(setup):
+    client, headers, contract, app = setup
+    rid = make_report(client, headers, contract)
+    report = f"/api/reports/{rid}"
+    photo_id = str(uuid.uuid4())
+    path = f"{report}/photos/{photo_id}"
+    original = _png()
+
+    def send(data):
+        return client.put(
+            path, headers=headers,
+            data={"checkpoint": "EST.01", "base_revision": "1"},
+            files={"file": ("Inspeção Ângela - Field.png", data, "image/png")},
+        )
+
+    # A complete multipart request can contain an interrupted local file.
+    for damaged in (original[:-4], original[:-1], original[:-1] + b"\x00"):
+        assert send(damaged).status_code == 422
+    assert client.get(report, headers=headers).json()["photos"] == []
+
+    # Trailing padding is allowed. Replaying a lost acknowledgement keeps
+    # a single attachment with the exact original bytes.
+    padded = original + b"\x00\x00"
+    accepted = send(padded)
+    assert accepted.status_code == 200
+    assert send(padded).json() == accepted.json()
+    assert client.get(path, headers=headers).content == padded
+    assert len(client.get(report, headers=headers).json()["photos"]) == 1
+
+    # An older server may already have accepted a PNG without its final CRC.
+    legacy = original[:-4]
+    with app.state.factory() as db:
+        photo = db.get(Photo, photo_id)
+        photo.data = legacy
+        photo.digest = sha256(legacy).hexdigest()
+        db.commit()
+    assert send(legacy).status_code == 200
+    assert client.get(path, headers=headers).content == legacy
 
 
 @pytest.mark.parametrize("operation", ["export", "image"])

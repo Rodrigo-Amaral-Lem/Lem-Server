@@ -22,6 +22,18 @@ Use a dedicated disposable `--basetemp`: pytest can clear that directory. An **a
 other test reports and temporary outputs under `build/` too. Create that directory before
 configuring any custom OS temporary paths.
 
+## Checklist identity and revisions
+
+Run `test_question_identity.py`, `test_form_evolution.py` with the Qt projection,
+`test_report_corrections.py`, `test_report_revisions.py` and `test_revision_comparison.py`.
+Exercise historical and evidence-only rows, reused codes, archived signatures, restored forms,
+duplicate media, PDF and ZIP completeness, denied access, stale revisions and retry after
+lost acknowledgement. Use `test_maintenance_v7.py` to distinguish a replacement retry from a
+separate upload and deletion. Check administrator closure after ownership transfer with
+`test_admin_reports.py`. Repeat concurrency and restore cases with `test_postgres_corrections.py`
+using the isolated PostgreSQL fixture. Run compatibility and release alignment tests for both
+authentication modes, including rejection of 0.19.1 at login and on authenticated requests.
+
 ## What the suites cover
 
 | Area | Examples |
@@ -186,6 +198,9 @@ Run `server/tests/test_trip_time_and_recovery.py` for v7 corrections, the two ne
 
 `test_evidence_downloads.py` checks that a busy upload does not consume the second body, a closed
 cache entry reloads a durable original, and a stalled response frees its download slot.
+It also forces the temporary multipart file to exceed free space or quota. Check for HTTP 503
+and a retry interval of 15 seconds, no new evidence row, a successful retry with identical bytes
+and HTTP 400 for a malformed multipart request.
 `test_video_formats.py` includes fast-start MP4 files missing samples referenced by the index.
 
 ## Checklist v7 regressions

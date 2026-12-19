@@ -76,6 +76,15 @@ assigned to that visit can receive the draft with that grant alone. Assignment o
 to the same charger is insufficient. Use `--assign-access` only when you intend to grant access to
 the entire preventive contract.
 
+While a device uploads a historical offline closure, leave the original technician in charge.
+Ownership transfer and intervention handoff can resume if the technician reopens the report
+as an editable draft. A crew change can proceed during the upload if the technician keeps
+direct access to the contract. Recovery drafts from earlier visits do not block the new crew.
+
+If evidence changes while `reports delete` awaits confirmation, inspect the updated report
+before trying again. A competing correction may still need the same original files. Preserve
+the editor's pending work and resolve that working copy before permanently deleting the report.
+
 Account creation supports `--if-missing`. Creation/password commands accept `--generate`; printing
 generated credentials requires `--show-password`. Account/role changes protect the last active
 administrator. Destructive commands have confirmation prompts; `APAGAR` is not a preview mode. Do
@@ -126,6 +135,22 @@ mandatory photographs and signatures. The server closes the report at its curren
 To adjust only the interval on a closed report, choose **Editar início e fim…** and enter
 local device times. Finish or cancel any full correction first. The same technician owns
 the report after both operations. Audit events are `report.admin-close` and `report.times`.
+
+## Inspect or restore a closed revision
+
+On Windows or Linux, sign in as an administrator with access to the synchronized current report.
+Choose **Opções** → **Histórico de revisões…**. Export a selected PDF or ZIP, or choose
+**Comparar…** and select **De** and **Para**. Filter changes by question, answer, note,
+attachment or report data. The history starts at the first saved closure or the available
+baseline. Earlier overwritten documents cannot be recovered.
+
+To reinstate a saved form and its attachments, finish or cancel open corrections first.
+Choose **Restaurar…** and confirm **Criar revisão N**. This appends a closed revision,
+keeps the intervening versions and records `report.restore`. Ownership, live report ID,
+work order and station catalogue stay unchanged. Refresh the history after a conflict.
+To apply current rules, open **Corrigir report fechado…** and submit the separate editable
+copy. The original remains current until acceptance. Permanent deletion also removes the
+series and shared originals. Keep independent database backups.
 
 ## Excel import and physical station identity
 

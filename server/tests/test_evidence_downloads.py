@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import errno
 from io import BytesIO
 import uuid
 import pytest
@@ -134,6 +135,35 @@ def test_stalled_sender_releases_original_download_slot(tmp_path, monkeypatch):
         asyncio.run(app(scope, receive, send))
     assert all(entry["readers"] == 0 for entry in app.state.evidence_cache.entries.values())
     assert client.get(url, headers=headers).content == data
+
+
+@pytest.mark.parametrize("error_number", sorted({errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}))
+def test_photo_spool_full_is_transient(setup, monkeypatch, error_number):
+    import tempfile
+    from starlette.formparsers import MultiPartParser
+
+    client, headers, url, data, _ = evidence(setup)
+    target = url.rsplit("/", 1)[0] + "/" + str(uuid.uuid4())
+    multipart = {"data": {"checkpoint": "EST.01", "base_revision": "1"},
+                 "files": {"file": ("Medição Âncora - Field.png", data, "image/png")}}
+
+    def disk_full(*args, **kwargs):
+        raise OSError(error_number, "temporary spool full")
+
+    # Force the actual multipart writer to roll over while space is unavailable.
+    with monkeypatch.context() as storage:
+        storage.setattr(MultiPartParser, "spool_max_size", 32)
+        storage.setattr(tempfile, "TemporaryFile", disk_full)
+        busy = client.put(target, headers=headers, **multipart)
+    assert busy.status_code == 503, busy.text
+    assert busy.headers["retry-after"] == "15"
+    assert client.get(target, headers=headers).status_code == 404
+    assert client.put(target, headers=headers, **multipart).status_code == 200
+    assert client.get(target, headers=headers).content == data
+    assert client.get(url, headers=headers).content == data
+
+    invalid = client.put(target, headers={**headers, "Content-Type": "multipart/form-data"}, content=b"")
+    assert invalid.status_code == 400
 
 
 def test_busy_evidence_upload_does_not_consume_second_body(setup, monkeypatch):

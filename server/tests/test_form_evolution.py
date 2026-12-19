@@ -9,7 +9,7 @@ import re
 import subprocess
 
 import pytest
-from app.checklist import corrected_draft_template, corrected_draft_payload, for_charger
+from app.checklist import V10_TEMPLATE, corrected_draft_template, corrected_draft_payload, for_charger
 from app.main import TEMPLATE, LEGACY_TEMPLATE, FROZEN_TEMPLATES
 from app.maintenance_migration import upgrade_checkpoint
 from app.models import Report
@@ -20,7 +20,7 @@ from test_maintenance_v7 import legacy_fixture
 def project(report):
     result = deepcopy(report)
     schema = result['template']
-    if result['status'] != 'draft' or schema.get('frozen_upload') or schema['version'] not in (6, 7, 8, 9):
+    if result['status'] != 'draft' or schema.get('frozen_upload') or schema['version'] not in (6, 7, 8, 9, 10):
         return result
     for key in ('payload', '_inflight_payload'):
         if key in result:
@@ -54,6 +54,31 @@ def cases():
         if n % 12 in (4, 5):
             schema['frozen_upload'] = True
         result.append(report)
+    # The first v10 release had no display_code. Exercise a frozen connector
+    # list, a pending write and a photo whose human code is later reassigned.
+    for schema in (V10_TEMPLATE, TEMPLATE):
+        form = for_charger(schema, {"connectors": "2x CCS2; AC Type 2"})
+        for section in form["sections"]:
+            for item in section["items"]:
+                if "display_code" in item and item["id"] == "MAN.13":
+                    item["display_code"] = "DIF.02"
+        payload = {"answers": {"MAN.13": {"value": "30 mA", "notes": "Ângela / Field — medição"},
+                               "CARG.01.02": {"value": "OK", "notes": "Second connector"}}}
+        for status in ("draft", "closed"):
+            result.append({"status": status, "template": form, "payload": payload,
+                           "_inflight_payload": deepcopy(payload),
+                           "photos": [{"id": "unchanged", "checkpoint": "MAN.13"}]})
+    # An archived row must bypass normalisation on both the editable copy
+    # and its pending acknowledgement. Its frozen value is deliberately raw.
+    from app.checklist import correction_layout
+    changed = deepcopy(TEMPLATE)
+    for section in changed["sections"]:
+        section["items"] = [row for row in section["items"] if row["id"] != "FIN.03"]
+    archived = correction_layout(for_charger(TEMPLATE, {}), changed)
+    payload = {"answers": {"FIN.03": {"value": "Âmbito / Field", "notes": "Inspeção João"}}}
+    result.append({"status": "draft", "template": archived, "payload": payload,
+                   "_inflight_payload": deepcopy(payload),
+                   "photos": [{"id": "history", "checkpoint": "FIN.03"}]})
     # Future/ancient versions cannot be reinterpreted by assuming that an ID or
     # unit still has today's meaning. New migrations need an explicit contract.
     for version in (3, TEMPLATE["version"] + 1, 99):
@@ -136,24 +161,75 @@ def test_native_and_server_migrate_payload_and_lost_ack_identically(tmp_path):
         assert actual == expected, f'Native/server projection differs in case {n}'
         assert actual['payload'] == actual['_inflight_payload'], f'Lost ACK becomes a false conflict in case {n}'
         assert project(expected) == expected, f'Migration is not idempotent in case {n}'
-        assert actual['photos'][0]['id'] == 'unchanged'
+        assert [row['id'] for row in actual['photos']] == [row['id'] for row in original['photos']]
         ids = [item['id'] for section in actual['template']['sections'] for item in section['items']]
         assert len(ids) == len(set(ids)), f'Migration produced duplicate item IDs in case {n}'
     assert native_projection(tmp_path, projected) == projected
+
+
+def test_nullable_old_draft_matches_pending_operations_and_round_trips(setup, tmp_path):
+    client, headers, _, app, rid, _, _ = legacy_fixture(setup)
+    path = "/api/reports/" + rid
+    with app.state.factory() as db:
+        stored = db.get(Report, rid)
+        payload = deepcopy(stored.payload)
+        payload["answers"].update({
+            "EST.10": {"value": "NOK", "notes": None},
+            "EST.18": {},
+            "MAN.11": {"value": "0,03\u00a0A"},
+            "MAN.12": {"value": "29\u202fmA", "notes": None},
+            "MAN.21": {"value": "", "notes": "Medição / Field"},
+            "MAN.22": None,
+            "FIN.03": {"value": "Ângela — inspeção João / Field", "notes": None},
+        })
+        stored.payload = payload
+        db.commit()
+
+    report = {
+        "status": "draft", "template": LEGACY_TEMPLATE, "payload": payload,
+        "_inflight_payload": payload, "_inflight_delete_payload": payload,
+        "_inflight_photo_replacement": {"payload": payload, "operation": "unchanged"},
+    }
+    projected = client.get(path, headers=headers).json()
+    expected = projected["payload"]
+    assert expected["retired_answers"]["EST.10"] == payload["answers"]["EST.10"]
+    assert expected["answers"]["MAN.11"]["value"] == "30 mA"
+    assert expected["answers"]["MAN.13"]["value"] == "29 mA"
+    assert expected["answers"]["FIN.03"]["notes"] == payload["answers"]["FIN.03"]["value"]
+    assert expected["answers"]["MAN.24"]["notes"] == "Medição / Field"
+    assert "photos" not in report
+    native, = native_projection(tmp_path, [report])
+    assert "photos" not in native
+    for field in ("payload", "_inflight_payload", "_inflight_delete_payload"):
+        assert native[field] == expected
+    assert native["_inflight_photo_replacement"] == {"payload": expected, "operation": "unchanged"}
+    assert native_projection(tmp_path, [native]) == [native]
+    saved = client.put(path, headers=headers, json={
+        "status": "draft", "payload": expected, "charger_id": projected["charger_id"],
+        "checklist_version": TEMPLATE["version"], "base_revision": projected["revision"],
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["payload"] == expected
 
 
 def test_generated_connector_questions_inherit_all_template_rules(tmp_path):
     schema = deepcopy(TEMPLATE)
     prototype = next(i for s in schema['sections'] for i in s['items'] if i['id'].startswith('CARG.01.'))
     # A future rule/help addition must survive expansion to physical connectors.
-    prototype.update(photo_always=True, help='Instrução do formulário', future_rule={'revision': 2})
+    # Move the prototype, keeping its ID but renumbering it and all its slots.
+    group = next(group for group in schema["sections"] if group["id"] == "CARG")
+    group["items"].remove(prototype)
+    schema["sections"][0]["items"].insert(2, prototype)
+    prototype.update(display_code="TEST.17.01", photo_always=True, help='Instrução do formulário', future_rule={'revision': 2})
     details = {'connectors': '2x AC Type 2; CCS2'}
     expected = for_charger(schema, details)
     generated = [i for s in expected['sections'] for i in s['items'] if i['id'].startswith('CARG.01.')]
     assert len(generated) == 3
+    assert expected["sections"][0]["items"][2:5] == generated
+    assert [item["display_code"] for item in generated] == ["TEST.17.01", "TEST.17.02", "TEST.17.03"]
     for item in generated:
         for key, value in prototype.items():
-            if key not in ('id', 'label'):
+            if key not in ('id', 'label', 'display_code'):
                 assert item.get(key) == value, f'Connector expansion dropped {key}'
     actual = native_projection(tmp_path, [{'operation': 'connectors', 'template': schema, 'details': details}])
     assert actual == [expected]

@@ -7,6 +7,7 @@ import asyncio
 import re
 
 from fastapi import HTTPException
+from python_multipart.multipart import parse_options_header
 from starlette.responses import JSONResponse
 
 
@@ -42,6 +43,8 @@ class RequestBodyLimit:
                     scope, receive, send
                 )
         evidence = scope.get("method") == "PUT" and EVIDENCE_UPLOAD.fullmatch(scope.get("path", ""))
+        closing = None
+        tail = b""
         if evidence:
             # Multipart is parsed before FastAPI executes route dependencies.
             # Give an old client its usual compatibility response before admission.
@@ -49,6 +52,17 @@ class RequestBodyLimit:
             policy = self.client_policy.evaluate(version)
             if not policy["compatible"]:
                 return await JSONResponse({"detail": policy}, status_code=426)(scope, receive, send)
+            if multipart:
+                try:
+                    _, options = parse_options_header(headers[b"content-type"])
+                    boundary = options.get(b"boundary")
+                except ValueError:
+                    boundary = None
+                if not boundary:
+                    return await JSONResponse({"detail": "Multipart inválido"}, status_code=400)(
+                        scope, receive, send
+                    )
+                closing = b"\r\n--" + boundary + b"--"
             if not self.upload_slots.acquire(blocking=False):
                 return await JSONResponse(
                     {"detail": "Servidor ocupado: validação de fotografias; tente novamente"},
@@ -59,15 +73,27 @@ class RequestBodyLimit:
         consumed = 0
 
         async def limited_receive():
-            nonlocal consumed
+            nonlocal consumed, closing, tail
             try:
                 message = await asyncio.wait_for(receive(), timeout=60) if evidence else await receive()
             except TimeoutError as error:
                 raise HTTPException(408, "Tempo de espera pelo envio excedido") from error
             if message["type"] == "http.request":
-                consumed += len(message.get("body", b""))
+                chunk = message.get("body", b"")
+                consumed += len(chunk)
                 if consumed > limit:
                     raise HTTPException(413, "Pedido demasiado grande")
+                if closing:
+                    # An unfinished final field (e.g. replaces_id after the file)
+                    # is silently omitted by the multipart parser. Reject the
+                    # incomplete request before it can commit a different operation.
+                    size = len(closing)
+                    if closing in chunk or closing in tail + chunk[:size]:
+                        closing = None
+                    elif not message.get("more_body", False):
+                        raise HTTPException(400, "Envio de evidência incompleto")
+                    else:
+                        tail = (tail + chunk[-size:])[-size:]
             return message
 
         try:

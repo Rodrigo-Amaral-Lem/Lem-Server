@@ -9,6 +9,7 @@
       "items": [
         {
           "id": "SEG.01",
+          "display_code": "SEG.01",
           "label": "Área delimitada de segurança.",
           "kind": "status",
           "photo_required": true,
@@ -16,6 +17,7 @@
         },
         {
           "id": "SEG.02",
+          "display_code": "SEG.02",
           "label": "Tem os EPIs necessários para realizar o serviço?",
           "kind": "status",
           "photo_required": false,
@@ -25,6 +27,7 @@
         },
         {
           "id": "SEG.03",
+          "display_code": "SEG.03",
           "label": "Os EPIs estão em bom estado e dentro da validade?",
           "kind": "status",
           "photo_required": false,
@@ -33,6 +36,7 @@
         },
         {
           "id": "SEG.04",
+          "display_code": "SEG.04",
           "label": "Tem ferramentas manuais isoladas, multímetro e analisador de multifunções?",
           "kind": "status",
           "photo_required": false,
@@ -42,6 +46,7 @@
         },
         {
           "id": "SEG.05",
+          "display_code": "SEG.05",
           "label": "Tem os elementos para aplicar o procedimento Lockout/Tagout?",
           "kind": "status",
           "photo_required": false,
@@ -50,6 +55,7 @@
         },
         {
           "id": "SEG.06",
+          "display_code": "SEG.06",
           "label": "Tem condições de trabalho adequadas para realizar o serviço em segurança (chuva, vento, visibilidade, etc...)?",
           "kind": "status",
           "photo_required": false,
@@ -58,6 +64,7 @@
         },
         {
           "id": "SEG.07",
+          "display_code": "SEG.07",
           "label": "Observações gerais de segurança",
           "kind": "notes",
           "photo_required": false,
@@ -71,12 +78,14 @@
       "items": [
         {
           "id": "SITE.01",
+          "display_code": "SITE.01",
           "label": "Verifique a limpeza geral do posto de carregamento",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "SITE.02",
+          "display_code": "SITE.02",
           "label": "Verifique o estado da pintura / sinalização horizontal",
           "kind": "status",
           "photo_required": true,
@@ -85,6 +94,7 @@
         },
         {
           "id": "SITE.03",
+          "display_code": "SITE.03",
           "label": "Verifique o estado da sinalética vertical (carregamento VE e números de lugares)",
           "kind": "status",
           "photo_required": true,
@@ -93,6 +103,7 @@
         },
         {
           "id": "SITE.04",
+          "display_code": "SITE.04",
           "label": "Verifique o estado da proteção mecânica (apertos, retrorrefletores, estado geral)",
           "kind": "status",
           "photo_required": true,
@@ -101,12 +112,14 @@
         },
         {
           "id": "SITE.05",
+          "display_code": "SITE.05",
           "label": "Verifique possíveis sinais de vandalismo (cabos cortados, fechadura forçada, carregador danificado, etc.)",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "SITE.06",
+          "display_code": "SITE.06",
           "label": "Observações gerais do local",
           "kind": "notes",
           "photo_required": false,
@@ -120,12 +133,16 @@
       "items": [
         {
           "id": "QVE.01",
+          "display_code": "QVE.01",
+          "copy_group": "QVE",
           "label": "Botoneira de emergência - Verifique integridade",
           "kind": "status",
           "photo_required": true
         },
         {
           "id": "QVE.02",
+          "display_code": "QVE.02",
+          "copy_group": "QVE",
           "label": "Botoneira de emergência - Verifique o correto funcionamento",
           "kind": "status",
           "photo_required": false,
@@ -134,6 +151,8 @@
         },
         {
           "id": "QVE.03",
+          "display_code": "QVE.03",
+          "copy_group": "QVE",
           "label": "Botoneira de emergência - Verifique a dupla sinalização",
           "kind": "status",
           "photo_required": false,
@@ -141,6 +160,8 @@
         },
         {
           "id": "QVE.04",
+          "display_code": "QVE.04",
+          "copy_group": "QVE",
           "label": "QVE - Fotografias (QVE aberto sem espelhos)",
           "kind": "status",
           "photo_required": true,
@@ -148,30 +169,40 @@
         },
         {
           "id": "QVE.05",
+          "display_code": "QVE.05",
+          "copy_group": "QVE",
           "label": "QVE - Revisão do grau de proteção IP (isolamento, fechaduras, etc.)",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "QVE.06",
+          "display_code": "QVE.06",
+          "copy_group": "QVE",
           "label": "QVE - Verifique a inexistência de condensação ou água no interior",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "QVE.07",
+          "display_code": "QVE.07",
+          "copy_group": "QVE",
           "label": "QVE - Verifique a inexistência de sinais de sobreaquecimento no interior",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "QVE.08",
+          "display_code": "QVE.08",
+          "copy_group": "QVE",
           "label": "QVE - Verifique a limpeza interna e externa",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "QVE.09",
+          "display_code": "QVE.09",
+          "copy_group": "QVE",
           "label": "QVE - Verifique apertos",
           "kind": "status",
           "photo_required": false,
@@ -180,6 +211,8 @@
         },
         {
           "id": "QVE.10",
+          "display_code": "QVE.10",
+          "copy_group": "QVE",
           "label": "QVE - Verifique sinalética QVE (quadro elétrico e corte geral)",
           "kind": "status",
           "photo_required": false,
@@ -188,6 +221,8 @@
         },
         {
           "id": "QVE.11",
+          "display_code": "QVE.11",
+          "copy_group": "QVE",
           "label": "Teste o correto funcionamento do interruptor geral",
           "kind": "status",
           "photo_required": false,
@@ -196,6 +231,8 @@
         },
         {
           "id": "QVE.12",
+          "display_code": "QVE.12",
+          "copy_group": "QVE",
           "label": "Teste o correto funcionamento do(s) disjuntor(es)",
           "kind": "status",
           "photo_required": false,
@@ -204,12 +241,16 @@
         },
         {
           "id": "QVE.13",
+          "display_code": "QVE.13",
+          "copy_group": "QVE",
           "label": "Verifique que o esquema unifilar está presente no QVE",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "QVE.14",
+          "display_code": "QVE.14",
+          "copy_group": "QVE",
           "label": "QVE - Observações gerais",
           "kind": "notes",
           "photo_required": false,
@@ -223,6 +264,7 @@
       "items": [
         {
           "id": "EST.01",
+          "display_code": "EST.01",
           "label": "Fotografias do interior e exterior do carregador e sua limpeza antes da tarefa executada (visualizar todos os componentes internos e externos)",
           "kind": "status",
           "photo_required": true,
@@ -230,78 +272,91 @@
         },
         {
           "id": "EST.02",
+          "display_code": "EST.02",
           "label": "Indique o fabricante do carregador",
           "kind": "text",
           "photo_required": false
         },
         {
           "id": "EST.03",
+          "display_code": "EST.03",
           "label": "Indique o modelo completo do carregador",
           "kind": "text",
           "photo_required": false
         },
         {
           "id": "EST.04",
+          "display_code": "EST.04",
           "label": "Indique o(s) número(s) de série do carregador (e dispensers, caso aplicável)",
           "kind": "text",
           "photo_required": false
         },
         {
           "id": "EST.05",
+          "display_code": "EST.05",
           "label": "Fotografia da chapa de características",
           "kind": "status",
           "photo_required": true
         },
         {
           "id": "EST.06",
+          "display_code": "EST.06",
           "label": "Verifique o ID da estação",
           "kind": "status",
           "photo_required": true
         },
         {
           "id": "EST.07",
+          "display_code": "EST.07",
           "label": "Revisão do grau de proteção IP (bucins de cabos de borracha ou espuma em boas condições?)",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "EST.08",
+          "display_code": "EST.08",
           "label": "Verifique a inexistência de condensação ou água no ecrã ou interior do carregador",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "EST.09",
+          "display_code": "EST.09",
           "label": "Verifique a inexistência de sinais de sobreaquecimento no interior do carregador; utilizar termografia para melhor despiste",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "EST.11",
+          "display_code": "EST.11",
           "label": "Verifique o estado dos vinis de decoração",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "EST.12",
+          "display_code": "EST.12",
           "label": "Verifique o estado físico dos componentes do carregador (conectores, suportes, ecrã, etc.)",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "EST.13",
+          "display_code": "EST.13",
           "label": "Verifique se o tarifário está visível e em boas condições",
           "kind": "status",
           "photo_required": true
         },
         {
           "id": "EST.14",
+          "display_code": "EST.14",
           "label": "Verifique se o ecrã funciona corretamente",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "EST.15",
+          "display_code": "EST.15",
           "label": "Verifique se o terminal de pagamento (TPM) está instalado e em boas condições",
           "kind": "status",
           "photo_required": false,
@@ -310,6 +365,7 @@
         },
         {
           "id": "EST.16",
+          "display_code": "EST.16",
           "label": "Verifique se os autocolantes da DGEG estão visíveis e em boas condições",
           "kind": "status",
           "photo_required": true,
@@ -317,6 +373,7 @@
         },
         {
           "id": "EST.17",
+          "display_code": "EST.17",
           "label": "Verifique se todo o hardware da estação de carregamento está a funcionar corretamente",
           "kind": "status",
           "photo_required": false,
@@ -324,6 +381,7 @@
         },
         {
           "id": "EST.18",
+          "display_code": "EST.18",
           "label": "Observações gerais do equipamento",
           "kind": "notes",
           "photo_required": false,
@@ -337,12 +395,14 @@
       "items": [
         {
           "id": "MAN.01",
+          "display_code": "MAN.01",
           "label": "Atualize o software da estação de carregamento (indicar a versão ou NA)",
           "kind": "text",
           "photo_required": false
         },
         {
           "id": "MAN.02",
+          "display_code": "MAN.02",
           "label": "Limpeza dos módulos de potência",
           "kind": "status",
           "photo_required": false,
@@ -350,54 +410,70 @@
         },
         {
           "id": "MAN.03",
+          "display_code": "MAN.03",
           "label": "Material utilizado",
           "kind": "text",
           "photo_required": false
         },
         {
           "id": "MAN.04",
+          "display_code": "MAN.04",
+          "copy_group": "MAN",
           "label": "Medir valor de tensão L1 - L2 (360-440 V) e registar foto",
           "kind": "text",
           "photo_required": true
         },
         {
           "id": "MAN.05",
+          "display_code": "MAN.05",
+          "copy_group": "MAN",
           "label": "Medir valor de tensão L1 - L3 (360-440 V) e registar foto",
           "kind": "text",
           "photo_required": true
         },
         {
           "id": "MAN.06",
+          "display_code": "MAN.06",
+          "copy_group": "MAN",
           "label": "Medir valor de tensão L2 - L3 (360-440 V) e registar foto",
           "kind": "text",
           "photo_required": true
         },
         {
           "id": "MAN.07",
+          "display_code": "MAN.07",
+          "copy_group": "MAN",
           "label": "Medir valor de tensão N - L1 (207-253 V) e registar foto",
           "kind": "text",
           "photo_required": true
         },
         {
           "id": "MAN.08",
+          "display_code": "MAN.08",
+          "copy_group": "MAN",
           "label": "Medir valor de tensão N - L2 (207-253 V) e registar foto",
           "kind": "text",
           "photo_required": true
         },
         {
           "id": "MAN.09",
+          "display_code": "MAN.09",
+          "copy_group": "MAN",
           "label": "Medir valor de tensão N - L3 (207-253 V) e registar foto",
           "kind": "text",
           "photo_required": true
         },
         {
           "id": "MAN.10",
+          "display_code": "MAN.10",
+          "copy_group": "MAN",
           "label": "Medir valor de tensão N - T (<50 V) e registar foto",
           "kind": "text",
           "photo_required": true
         },
         {
           "id": "MAN.11",
+          "display_code": "MAN.11",
           "label": "Proteção diferencial QVE e Carregador - Indicar a intensidade de disparo configurada",
           "kind": "text",
           "photo_required": false,
@@ -408,6 +484,7 @@
         },
         {
           "id": "MAN.12",
+          "display_code": "MAN.12",
           "label": "Proteção diferencial QVE e Carregador - Indicar o tempo de disparo configurado",
           "kind": "text",
           "photo_required": false,
@@ -422,6 +499,7 @@
         },
         {
           "id": "MAN.13",
+          "display_code": "MAN.13",
           "label": "Proteção diferencial QVE e Carregador - Indique o valor da intensidade de disparo com testador",
           "kind": "text",
           "photo_required": true,
@@ -439,6 +517,7 @@
         },
         {
           "id": "MAN.14",
+          "display_code": "MAN.14",
           "label": "Proteção diferencial QVE e Carregador - Indicar o tempo de disparo com testador",
           "kind": "text",
           "photo_required": true,
@@ -457,6 +536,7 @@
         },
         {
           "id": "MAN.15",
+          "display_code": "MAN.15",
           "label": "Proteção diferencial QVE e Carregador - Teste manual do dispositivo",
           "kind": "status",
           "photo_required": false,
@@ -466,6 +546,7 @@
         },
         {
           "id": "MAN.16",
+          "display_code": "MAN.16",
           "label": "Teste de isolamento: Terra - L1 (>500 MΩ)",
           "kind": "text",
           "photo_required": true,
@@ -473,10 +554,12 @@
           "allow_status": true,
           "reading_required": true,
           "na_notes_required": true,
+          "na_notes_default": "Não realizado",
           "measurement_key": "MAN.14"
         },
         {
           "id": "MAN.17",
+          "display_code": "MAN.17",
           "label": "Teste de isolamento: Terra - L2 (>500 MΩ)",
           "kind": "text",
           "photo_required": true,
@@ -484,10 +567,12 @@
           "allow_status": true,
           "reading_required": true,
           "na_notes_required": true,
+          "na_notes_default": "Não realizado",
           "measurement_key": "MAN.15"
         },
         {
           "id": "MAN.18",
+          "display_code": "MAN.18",
           "label": "Teste de isolamento: Terra - L3 (>500 MΩ)",
           "kind": "text",
           "photo_required": true,
@@ -495,10 +580,12 @@
           "allow_status": true,
           "reading_required": true,
           "na_notes_required": true,
+          "na_notes_default": "Não realizado",
           "measurement_key": "MAN.16"
         },
         {
           "id": "MAN.19",
+          "display_code": "MAN.19",
           "label": "Teste de isolamento: Terra - N (>500 MΩ)",
           "kind": "text",
           "photo_required": true,
@@ -506,10 +593,13 @@
           "allow_status": true,
           "reading_required": true,
           "na_notes_required": true,
+          "na_notes_default": "Não realizado",
           "measurement_key": "MAN.17"
         },
         {
           "id": "MAN.20",
+          "display_code": "MAN.20",
+          "copy_group": "MAN",
           "label": "Valor da resistência da terra",
           "kind": "text",
           "photo_required": true,
@@ -521,6 +611,7 @@
         },
         {
           "id": "MAN.21",
+          "display_code": "MAN.21",
           "label": "Verifique o estado dos filtros",
           "kind": "status",
           "photo_required": false,
@@ -528,6 +619,7 @@
         },
         {
           "id": "MAN.22",
+          "display_code": "MAN.22",
           "label": "Verifique todos os apertos do carregador (fontes de alimentação, disjuntores diferenciais, disjuntores, contadores, placas de hardware, etc.)",
           "kind": "status",
           "photo_required": false,
@@ -537,6 +629,7 @@
         },
         {
           "id": "MAN.23",
+          "display_code": "MAN.23",
           "label": "Fotografias do interior e exterior do carregador e sua limpeza depois da tarefa executada (visualizar todos os componentes internos e externos)",
           "kind": "status",
           "photo_required": true,
@@ -545,6 +638,7 @@
         },
         {
           "id": "MAN.24",
+          "display_code": "MAN.24",
           "label": "Observações gerais da manutenção",
           "kind": "notes",
           "photo_required": false,
@@ -559,6 +653,7 @@
       "items": [
         {
           "id": "CARG.01.01",
+          "display_code": "CARG.01.01",
           "label": "Teste de carga do conector tipo não indicado",
           "kind": "status",
           "photo_required": true,
@@ -567,12 +662,14 @@
         },
         {
           "id": "CARG.04",
+          "display_code": "CARG.04",
           "label": "Verificar funcionamento do leitor RFID",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "CARG.05",
+          "display_code": "CARG.05",
           "label": "Verifique o correto funcionamento dos meters no carregador - tire fotografias",
           "kind": "status",
           "photo_required": true,
@@ -580,12 +677,14 @@
         },
         {
           "id": "CARG.06",
+          "display_code": "CARG.06",
           "label": "Verifique o funcionamento das luzes e ventiladores",
           "kind": "status",
           "photo_required": false
         },
         {
           "id": "CARG.07",
+          "display_code": "CARG.07",
           "label": "Observações gerais dos ensaios de carregamento",
           "kind": "notes",
           "photo_required": false,
@@ -599,12 +698,14 @@
       "items": [
         {
           "id": "FIN.01",
+          "display_code": "FIN.01",
           "label": "Fotografia da Estação de Carregamento após intervenção",
           "kind": "status",
           "photo_required": true
         },
         {
           "id": "FIN.02",
+          "display_code": "FIN.02",
           "label": "Nome e assinatura do técnico",
           "kind": "text",
           "photo_required": false,
@@ -615,6 +716,7 @@
         },
         {
           "id": "FIN.03",
+          "display_code": "FIN.03",
           "label": "Observações gerais finais",
           "kind": "notes",
           "photo_required": false,

@@ -91,8 +91,8 @@ def upgrade_template(template):
     result = upgrade_v6_template(template)
     if result.get("version") != 7:
         return result
-    from .checklist import TEMPLATE
-    current = {item["id"]: item for group in TEMPLATE["sections"] if group["id"] == "MAN"
+    from .checklist import V10_TEMPLATE
+    current = {item["id"]: item for group in V10_TEMPLATE["sections"] if group["id"] == "MAN"
                for item in group["items"]}
     result = deepcopy(result)
     for section in result["sections"]:
@@ -118,8 +118,8 @@ def trip_mode_template(template):
     """Update only the two trip-time rules, keeping frozen connector expansions."""
     if template.get("version") not in (8, 9):
         return template
-    from .checklist import TEMPLATE
-    definitions = {item["id"]: item for section in TEMPLATE["sections"] for item in section["items"]}
+    from .checklist import V10_TEMPLATE
+    definitions = {item["id"]: item for section in V10_TEMPLATE["sections"] for item in section["items"]}
     result = deepcopy(template)
     for section in result["sections"]:
         for item in section["items"]:
@@ -175,12 +175,13 @@ def upgrade_payload(payload):
     if "EST.10" in answers:
         former_answer = answers.pop("EST.10")
         result.setdefault("retired_answers", {})["EST.10"] = former_answer
-        if isinstance(former_answer, dict) and former_answer.get("notes", "").strip():
+        former_notes = former_answer.get("notes") if isinstance(former_answer, dict) else None
+        if isinstance(former_notes, str) and former_notes.strip():
             general = answers.get("EST.18")
             if not isinstance(general, dict):
                 general = {"value": "", "notes": ""}
                 answers["EST.18"] = general
-            general["notes"] = _joined_notes(general.get("notes", ""), former_answer["notes"])
+            general["notes"] = _joined_notes(general.get("notes", ""), former_notes)
 
     for key in ("MAN.11", "MAN.12"):
         answer = answers.get(key)
@@ -231,7 +232,13 @@ def persist_upgrade(db, report, current_template=None, *, correction=False):
                 )
             report.template, report.payload = schema, payload
         return
-    if report.status != "draft" or report.template.get("version") not in (6, 7, 8, 9) or report.template.get("frozen_upload"):
+    if report.status != "draft" or report.template.get("frozen_upload"):
+        return
+    if report.template.get("version") == 10:
+        from .checklist import with_display_codes
+        report.template = with_display_codes(report.template)
+        return
+    if report.template.get("version") not in (6, 7, 8, 9):
         return
     from sqlalchemy import update
     from .models import Photo

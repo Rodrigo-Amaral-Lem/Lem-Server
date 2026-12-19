@@ -127,3 +127,43 @@ def test_corrected_report_labels_original_signature_by_photo_id(tmp_path):
     text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(pdf)).pages)
     assert text.count("Evidência ANT.001") == 1
     assert "Assinatura histórica de João Ângelo / Field team · 15-11-2026 10:00:00" in text
+
+
+def test_correction_pdf_keeps_copy_sources_and_retired_time_and_signature():
+    from app.checklist import TEMPLATE, correction_layout, for_charger
+
+    saved = for_charger(TEMPLATE, {"connectors": "2x T2"})
+    original = {item["id"]: item for section in saved["sections"] for item in section["items"]}
+    # Retain permanent IDs while moving both copy groups into one section.
+    # An unrelated new question takes the old trip-time display number.
+    saved["sections"] = [{"id": "MAN", "title": "Manutenção", "items": [
+        original[key] for key in ("MAN.04", "MAN.12", "QVE.01", "FIN.02")]}]
+    current = {
+        "id": saved["id"], "version": 11, "layout_from_versions": [10],
+        "sections": [
+            {"id": "MAN", "title": "Manutenção", "items": [
+                {"id": "q_new", "display_code": "MAN.12", "kind": "status", "label": "Novo / New"}]},
+            {"id": "READ", "title": "Leituras / Readings", "items": [
+                dict(original["MAN.04"], display_code="READ.01"), original["QVE.01"]]},
+        ],
+    }
+    report = _report()
+    report["template"] = correction_layout(saved, current)
+    timestamp = "2026-12-01T10:00:00Z"
+    report["payload"] = {
+        "answers": {"q_new": {"value": "OK"}, "MAN.04": {"value": "380 V"}, "FIN.02": {"value": "Ana Ângela"}},
+        "measurement_copy": {"source_station_id": "Âncora-A", "copied_at": timestamp},
+        "qve_copy": {"source_station_id": "Estação-B", "copied_at": timestamp},
+        "signatures": {"FIN.02": {"photo_id": "ink", "signed_by": "Ana Ângela", "signed_at": timestamp}},
+    }
+    signature = SimpleNamespace(id="ink", checkpoint="FIN.02", mime="image/png", data=_png())
+    pdf = PdfReader(BytesIO(build_pdf(report, [signature])))
+    text = " ".join(" ".join(page.extract_text().split()) for page in pdf.pages)
+    moved = text.split("Leituras / Readings", 1)[1].split("READ.01", 1)[0]
+    for caption in ("Medições copiadas de Âncora-A", "QVE copiado de Estação-B"):
+        assert caption in moved and text.count(caption) == 1
+    assert "MAN.12 · Novo / New Resposta: OK" in text
+    history = text.split("ANT - Registos anteriores", 1)[1]
+    assert "Resposta: Instantâneo" in history
+    assert history.count("Assinatura histórica de Ana Ângela") == 1
+    assert "Assinatura de Ana Ângela" not in text

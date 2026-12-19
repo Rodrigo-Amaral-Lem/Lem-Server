@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from app.checklist import FROZEN_TEMPLATES
 from app.models import Audit, Report, WorkItem, database
 from test_postgres_branding import postgres_setup
 from test_report_corrections import correction_case, start
@@ -65,6 +66,47 @@ def test_close_synchronized_report_as_admin(backend):
         log = db.scalars(select(Audit).where(Audit.target == rid, Audit.action == "report.admin-close")).one()
         assert log.user_id != owner and log.details["owner_id"] == owner
         assert db.get(Report, rid).owner_id == owner
+
+
+def test_admin_close_uses_the_projected_draft_after_handoff(backend):
+    client, admin, contract, app = backend
+    target = membership(client, admin, contract)
+    outgoing_id, outgoing = account(client, admin, "outgoing")
+    incoming_id, incoming = account(client, admin, "incoming")
+    _, item, _ = plan(client, admin, [outgoing_id, incoming_id], target)
+    rid = str(uuid4())
+    url = "/api/reports/" + rid
+    body = {**visit_report(target), "work_item_id": item}
+    body["payload"].pop("started")
+    client.put(url, headers=outgoing, json=body).raise_for_status()
+    add_signature(client, outgoing, rid, body["payload"])
+    client.put(url, headers=outgoing, json={**body, "base_revision": 1}).raise_for_status()
+
+    # Simulate an older device storing a null value beside a written observation.
+    note = "Ângela / Field — inspeção"
+    with app.state.factory() as db:
+        report = db.get(Report, rid)
+        report.template = FROZEN_TEMPLATES[8]
+        answers = {**report.payload["answers"], "SEG.07": {"value": None, "notes": note}}
+        report.payload = {**report.payload, "answers": answers}
+        db.commit()
+
+    client.post(url + "/owner", headers=admin, json={
+        "base_revision": 2, "owner_id": incoming_id,
+    }).raise_for_status()
+    projected = client.get(url, headers=incoming).json()
+    assert projected["payload"]["answers"]["SEG.07"] == {"value": "", "notes": note}
+    assert client.put(url, headers=outgoing, json={**body, "base_revision": 2}).status_code == 403
+    action = url + "/admin-close"
+    assert client.post(action, headers=admin, json={"base_revision": 2}).status_code == 409
+    assert client.get(url, headers=incoming).json() == projected
+    saved = client.post(action, headers=admin, json={"base_revision": projected["revision"]})
+    saved.raise_for_status()
+    closed = saved.json()
+    assert closed["status"] == "closed" and closed["work_item_id"] == item
+    assert closed["owner_id"] == incoming_id and closed["photos"] == projected["photos"]
+    assert closed["template"] == projected["template"]
+    assert closed["payload"]["answers"]["SEG.07"] == projected["payload"]["answers"]["SEG.07"]
 
 
 def test_closed_times_are_atomic_and_audited(backend):
@@ -153,6 +195,17 @@ def test_planned_visit_and_concurrent_date_edits(backend):
         log = db.scalars(select(Audit).where(Audit.target == rid, Audit.action == "report.times")).one()
         assert visit.resolved_by == log.user_id
         assert db.get(Report, rid).finished == saved["finished"] == log.details["after"]["finished"]
+
+    desktop = {**admin, "X-Lem-Client-Platform": "windows"}
+    restored = client.post(url + "/revisions/1/restore", headers=desktop,
+                           json={"base_revision": saved["revision"]})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["owner_id"] == owner
+    assert restored.json()["finished"] == closed.json()["finished"]
+    assert client.get(url, headers=tech).json()["work_item_id"] == item
+    with app.state.factory() as db:
+        visit = db.get(WorkItem, item)
+        assert visit.state == "closed" and visit.report_id == rid and visit.resolved_at == resolved_at
 
 
 def test_existing_audit_history_survives_upgrade(tmp_path):

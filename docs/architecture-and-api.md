@@ -5,6 +5,80 @@ factory, loads the shared template, registers request limits and compatibility p
 empty installation when requested, and installs authenticated routes. Development can use SQLite;
 deployment uses PostgreSQL.
 
+## Closed report revisions
+
+Resolve `rid` through the current closed report and its access checks. All routes below require
+administrator access. Comparison and restoration additionally require a Windows or Linux
+client. Listing, reading and exporting revisions check the administrator role and current
+report access. The app exposes history controls on desktop only.
+The history sequence follows the series across correction UUIDs.
+It is distinct from the current sync `revision` used for optimistic concurrency.
+
+| Method under `/api/reports/{rid}/revisions` | Result |
+| --- | --- |
+| GET collection | List revisions, including the baseline for an older closed report |
+| GET `/{number}` | Read the saved closed document |
+| GET `/{number}/pdf` or `/{number}/bundle` | Render a PDF or ZIP from the selected snapshot |
+| GET `/{before}/compare/{after}` | Compare two distinct positive sequence numbers from the same series |
+| POST `/{number}/restore` | Supply `base_revision` for the live report and append a restore with `restored_from` |
+
+Comparison returns `before`, `after`, current `revision` and `changes`. Each change identifies the
+category, field, change type, code, label and both values. Compare saved forms by permanent key
+after known legacy remaps. Distinguish retirement from removal. Match duplicate attachments by
+count and metadata per checkpoint, then by digest for renames and filename within type for
+replacements. A changed name and digest produce removal and addition. No binary reads are needed.
+When comparing v6 with later forms, compare photos from merged questions at their migrated
+destination. Keep the retired answers separate. Within v6, moving a photo between the two
+original questions still counts as a change.
+
+The first closure, accepted replacements and actual date changes save immutable snapshots.
+Older closed reports gain their baseline on the first accepted change. A restore locks the
+current record, checks access, revision, originals and attachment UUIDs, and excludes open
+corrections. Current fields, attachment references, audit event and revision are committed
+together. The same actor can recover a lost restore response while that restore remains the
+latest revision, even if a working copy has since opened. The copy still blocks new writes.
+A failed or stale write leaves the current document intact.
+
+After successive corrections, the charger catalogue maps each superseded UUID directly to the
+visible current report in `report_replacements`. GET on an old UUID returns HTTP 410 with that
+same replacement. After permanent deletion, no replacement is advertised.
+
+Each series shares original bytes by SHA-256 after checking equality. Photo IDs and metadata
+remain separate. Existing inline data can be promoted transactionally. Permanent deletion of
+the report or final contract purge removes the series and its media. Answers and ZIP paths use
+permanent keys, while displays and PDF captions use saved codes. Editable drafts project known
+migrations before persistence. Closed originals and restored versions retain the saved form.
+
+The server retains the original v6 `retired_answers` when a draft update or correction omits
+this field. Trying to edit the saved entries returns HTTP 422. Historical evidence is read-only
+even before the first write persists the projected form of a pre-v6 correction.
+
+An identical correction commit or photo replacement can recover its acknowledgement while
+the resulting revision is still current. For a replacement, the server also verifies the original
+photo UUID and base revision against the receipt stored with the uploaded photo. A different
+operation, a missing receipt or a later revision returns HTTP 409. Refresh the report and
+reconcile any pending edits before retrying.
+
+For drafts, `GET /api/reports/{rid}?include_stored_payload=true` also returns
+`last_revision_replaced_photo`. A true value means a photo replacement accounts for the
+latest revision. A device retrying a deletion must treat that revision as a conflict even
+when the old photo has disappeared and all answers match. The regular report response and
+exports omit the flag and the private receipt.
+
+Report GET and `/exists` recheck the revision after loading the photo list. A concurrent
+replacement triggers one fresh read with access checks. A second revision change returns
+HTTP 503 with `Retry-After: 1`. Retry the read before deciding whether to resend an edit.
+
+A new PNG upload with a missing or damaged end chunk or a JPEG missing its main image
+end marker returns HTTP 422 before the server assigns its photo ID. An embedded JPEG
+preview cannot satisfy this check. Progressive scans and trailing camera metadata are
+supported. The complete file can reuse the ID. Identical retries of previously accepted
+evidence remain valid.
+
+DELETE on an old report ID returns HTTP 410 and the current `replacement_id` while a
+corrected successor exists. Review the current record before requesting permanent deletion.
+After permanent deletion a repeated DELETE still acknowledges removal.
+
 ## Source ownership
 
 | Module | Responsibility |
@@ -246,8 +320,14 @@ reopens the database to recover a missing temporary file: it fails and the user 
 Staging/rendering failures clean up temporary files and leave the source/correction records intact.
 Already-compressed media and PDF entries are stored without ZIP recompression. Export/image/download
 admission slots fail fast with 503 instead of holding database connections while waiting.
-Evidence upload admission runs before multipart body consumption. Busy uploads return HTTP 503
-with `Retry-After: 15`. The admitted slot also bounds temporary multipart storage. Video acceptance
+Evidence upload admission runs before multipart body consumption. Busy uploads and exhaustion
+of temporary space or quota while parsing an evidence PUT return HTTP 503 with `Retry-After: 15`.
+Retry with the same evidence ID and bytes. A malformed multipart body still returns HTTP 400.
+The server checks for the closing multipart delimiter across incoming chunks. If the
+stream ends before the delimiter, it rejects the upload even if the file part arrived
+in full. This keeps a trailing, incomplete `replaces_id` from turning a replacement
+into an addition.
+The admitted slot also bounds temporary multipart storage. Video acceptance
 checks complete MP4/3GP boxes and reads referenced packets using the bounded FFprobe process.
 
 Original evidence GET supports single byte ranges (206), SHA-256 ETags and `If-Range`; an invalid
@@ -318,7 +398,7 @@ Assigned technicians record arrivals and departures through `PUT .../route/event
 
 ### Checklist v10 migration and compatibility
 
-App/API 0.19.1 use checklist v10 and enforce a minimum client of 0.16.1 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
+App/API 0.20.0 use checklist v10 and enforce a minimum client of 0.19.2 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
 Sync can request `include_stored_payload=true` on a report GET. If the visible form has been
 projected, `stored_payload` provides the original answer snapshot for a lost evidence acknowledgement.
 Independent photo uploads also persist that migration before validating the projected checkpoint.

@@ -14,6 +14,8 @@ from sqlalchemy import select, update, delete, literal
 from .models import Report, ReportCorrection, DeletedReport, Photo, Charger, Station, User, now
 from .stations import close_identity, identity_values, lock_catalogue, StationConflict, IDENTITY_FIELDS
 from .maintenance_migration import persist_upgrade
+from .checklist import corrected_draft_payload, correction_layout, historical_keys
+from . import revisions
 
 
 def desktop_admin(db, user):
@@ -58,19 +60,25 @@ def metadata(correction):
 
 
 def replaced_detail(db, rid):
-    # An offline client can miss more than one successive correction.
+    """Return the work-item result ID for access checks and the client's 410 detail."""
+    # An offline client can miss several corrections and even the final deletion.
     replacement = rid
     seen = {rid}
     while True:
-        next_id = db.scalar(select(ReportCorrection.id).where(
-            ReportCorrection.source_id == replacement, ReportCorrection.state == "committed"))
-        if not next_id or next_id in seen:
-            break
-        seen.add(next_id)
-        replacement = next_id
-    return ({"message": "Report substituído por uma correção do administrador; conserve alterações locais pendentes",
-             "reason": "report_replaced", "replacement_id": replacement} if replacement != rid
-            else "Report apagado definitivamente")
+        link = db.execute(
+            select(ReportCorrection.id, DeletedReport.id)
+            .outerjoin(DeletedReport, DeletedReport.id == ReportCorrection.id)
+            .where(ReportCorrection.source_id == replacement, ReportCorrection.state == "committed")
+        ).first()
+        if not link or link[0] in seen:
+            return replacement, "Report apagado definitivamente"
+        replacement, deleted_id = link
+        if not deleted_id:
+            return replacement, {
+                "message": "Report substituído por uma correção do administrador; conserve alterações locais pendentes",
+                "reason": "report_replaced", "replacement_id": replacement,
+            }
+        seen.add(replacement)
 
 
 def checked_times(payload):
@@ -123,14 +131,16 @@ def begin(db, user, source, new_id, revision, current_template=None):
                     template=deepcopy(source.template), started=source.started)
     db.add(report)
     db.flush()
-    # Clone immutable bytes inside the database: no download/upload round trip,
-    # and no report-sized Python buffer. Each copy owns independent photo IDs.
+    # Each working copy owns independent metadata. A pre-history original
+    # moves from inline storage once, without changing its bytes or identity.
+    head = revisions.latest(db, source.id)
+    revisions.share_originals(db, source, head.series_id if head else source.id)
     photo_map = {pid: str(uuid.uuid4()) for pid in db.scalars(select(Photo.id).where(Photo.report_id == source.id))}
     for old_id, new_photo in photo_map.items():
         db.execute(Photo.__table__.insert().from_select(
-            ["id", "report_id", "checkpoint", "filename", "mime", "digest", "data", "created"],
+            ["id", "report_id", "checkpoint", "filename", "mime", "digest", "data", "media_id", "created"],
             select(literal(new_photo), literal(new_id), Photo.checkpoint, Photo.filename,
-                   Photo.mime, Photo.digest, Photo.data, Photo.created).where(Photo.id == old_id)))
+                   Photo.mime, Photo.digest, Photo.inline_data, Photo.media_id, Photo.created).where(Photo.id == old_id)))
     # A second correction clones historical evidence too. Remap both reference
     # sets so archived signatures never point to a report removed on commit.
     for field in ("signatures", "legacy_signatures"):
@@ -138,6 +148,19 @@ def begin(db, user, source, new_id, revision, current_template=None):
             signature["photo_id"] = photo_map.get(signature["photo_id"], signature["photo_id"])
     report.payload = deepcopy(payload)
     persist_upgrade(db, report, current_template, correction=True)
+    # A retry returns the saved working copy above, even after a later
+    # renumbering. Only opening a new correction opts into a new layout.
+    try:
+        layout = correction_layout(report.template, current_template)
+        if layout.get("version") != report.template.get("version"):
+            # Finish the old form's editable projection before the new version
+            # hides its migration rules. Newly retired answers stay verbatim.
+            report.payload = corrected_draft_payload(
+                report.payload, report.template, report.status, target_template=layout
+            )
+        report.template = layout
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     correction = ReportCorrection(id=new_id, contract_id=charger.contract_id,
         source_id=source.id, source_revision=revision, editor_id=user.id,
         original_owner_id=source.owner_id, photo_map=photo_map, identity_baseline=identity_baseline)
@@ -146,8 +169,15 @@ def begin(db, user, source, new_id, revision, current_template=None):
     return report, True
 
 
-def commit(db, user, report, body, validate, current_template=None):
-    """Return the closed replacement and whether this request accepted it."""
+def _identity_value(answers, key):
+    """Treat a null field in a frozen report as an unanswered identity question."""
+    answer = answers.get(key)
+    value = answer.get("value") if isinstance(answer, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
+def commit(db, user, report, body, validate, current_template, serialize):
+    """Return the replacement and its previous revision, or False on an exact retry."""
     desktop_admin(db, user)
     correction = db.get(ReportCorrection, report.id)
     if not correction or correction.editor_id != user.id:
@@ -156,6 +186,10 @@ def commit(db, user, report, body, validate, current_template=None):
     if correction.state == "committed":
         if correction.commit_digest != fingerprint:
             raise HTTPException(409, "A correção já foi guardada com outros dados")
+        # A restore or date edit keeps the UUID. Never acknowledge a later
+        # revision as the result of this correction's original request.
+        if report.revision != body.base_revision + 1:
+            raise HTTPException(409, "O report mudou após a correção. Atualize o report.")
         return report, False
     # Ordinary closure/import lock the shared catalogue before charger rows.
     # Corrections can also change station identity: taking these in reverse order
@@ -184,10 +218,10 @@ def commit(db, user, report, body, validate, current_template=None):
     # Editing only notes must not publish those old, untouched identity answers.
     original_answers = source.payload.get("answers", {}) if source.template.get("version", 0) >= 6 else {}
     proposed_answers = body.payload.get("answers", {})
+    archived = historical_keys(report.template)
     identity_answers = {
         key: proposed_answers.get(key, {}) for key in IDENTITY_FIELDS
-        if proposed_answers.get(key, {}).get("value", "").strip()
-        != original_answers.get(key, {}).get("value", "").strip()
+        if key not in archived and _identity_value(proposed_answers, key) != _identity_value(original_answers, key)
     }
     try:
         snapshot = close_identity(db, db.get(Charger, report.charger_id), report,
@@ -203,6 +237,7 @@ def commit(db, user, report, body, validate, current_template=None):
         .execution_options(synchronize_session=False))
     if changed.rowcount != 1:
         raise HTTPException(409, "A correção foi alterada noutro dispositivo; cópia conservada")
+    previous = revisions.baseline(db, source, serialize)
     db.execute(delete(Photo).where(Photo.report_id == source.id))
     claimed = db.execute(delete(Report).where(Report.id == source.id, Report.status == "closed",
         Report.revision == correction.source_revision).execution_options(synchronize_session=False))
@@ -214,4 +249,5 @@ def commit(db, user, report, body, validate, current_template=None):
     correction.committed = now()
     db.flush()
     db.expire_all()
-    return db.get(Report, report.id), True
+    replacement = db.get(Report, report.id)
+    return replacement, previous

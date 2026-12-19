@@ -73,6 +73,13 @@ def assigned_items(user_id, *, writable=False, report_id=None, prospective_owner
     return query
 
 
+def handoff_blocker(report):
+    """Keep the original uploader while the last evidence and signature are in transit."""
+    if report.status == "draft" and report.template.get("frozen_upload"):
+        return "Aguarde a sincronização do fecho do relatório antes de transferir a propriedade."
+    return None
+
+
 def report_owner_choices(db, report, contract_id):
     recovery = report.status == "draft" and db.scalar(
         select(literal(report.id).in_(recovery_draft_ids()))
@@ -123,6 +130,24 @@ def current_drafts(item):
     return current_ordinary_drafts().where(Report.charger_id == item.target,
         (~Report.id.in_(select(WorkItemDraft.report_id))) |
         Report.id.in_(select(WorkItemDraft.report_id).where(WorkItemDraft.item_id == item.id)))
+
+
+def check_upload_access(db, order_id, removed):
+    """Keep the original uploader's access while a historical closure is in transit."""
+    if not removed:
+        return
+    # A direct assignment survives a crew change. Earlier visits' recovery
+    # drafts are already read-only and cannot block changes to this visit.
+    staged = (select(Report.id)
+              .join(WorkItem, WorkItem.target == Report.charger_id)
+              .outerjoin(Assignment, (Assignment.contract_id == WorkItem.contract_id)
+                         & (Assignment.user_id == Report.owner_id))
+              .where(WorkItem.order_id == order_id, WorkItem.state == "pending",
+                     Report.owner_id.in_(removed), Assignment.user_id.is_(None),
+                     Report.id.in_(current_ordinary_drafts()),
+                     Report.template["frozen_upload"].as_boolean().is_(True)))
+    if db.scalar(staged.limit(1)):
+        raise HTTPException(409, "Aguarde a sincronização do fecho do relatório antes de retirar o técnico da ordem.")
 
 
 def pending_item(db, target):
@@ -427,6 +452,8 @@ def register(app, db_dep, user_dep, admin, audit):
         for target in old.keys() - set(targets):
             if db.scalar(current_drafts(old[target]).limit(1)):
                 raise HTTPException(409, "O ID tem um rascunho. Conserve a tarefa e o acesso ao report.")
+        removed = previous - set(techs)
+        check_upload_access(db, str(oid), removed)
         additions = set(targets) - old.keys()
         eligible = {row.id: row for row in db.execute(available(db).where(Charger.id.in_(additions)))}
         if eligible.keys() != additions:
@@ -465,7 +492,6 @@ def register(app, db_dep, user_dep, admin, audit):
         elif route and schedule_changed:
             routing.sync_work_steps(db, order, route)
             route.reviewed = ""
-        removed = previous - set(techs)
         db.execute(delete(WorkAssignee).where(WorkAssignee.order_id == order.id, WorkAssignee.user_id.in_(removed)))
         db.execute(delete(WorkNotice).where(WorkNotice.order_id == order.id, WorkNotice.user_id.in_(removed),
                                            WorkNotice.kind.in_(["assigned", "start"])))

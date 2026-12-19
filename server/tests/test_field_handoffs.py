@@ -332,6 +332,104 @@ def test_transfer_choices_use_the_exact_bound_visit(field):
     assert api.put(path, headers=coworker, json={**body, "base_revision": 2}).status_code == 403
 
 
+@pytest.mark.parametrize("channel, version", [("api", 6), ("console", 7), ("share", 6), ("crew", 6)])
+def test_handoff_during_frozen_upload_keeps_original_owner_until_closure(field, channel, version):
+    from app.main import FROZEN_TEMPLATES
+    from test_admin_cli import command
+
+    api, admin, charger, app = field
+    owner_id, outgoing = account(api, admin, "uploading")
+    partner_id, _ = account(api, admin, "receiving")
+    target = charger["id"]
+    rid = str(uuid4())
+    path = "/api/reports/" + rid
+    if channel == "share":
+        target, job = intervention(api, admin, charger, "commissioning", owner_id)
+        item_id = None
+    else:
+        order, item_id, plan_body = plan(api, admin, [owner_id, partner_id], target)
+
+    answers = {item["id"]: {"value": "NA", "notes": "Veículo em carga / busy"}
+               for section in FROZEN_TEMPLATES[version]["sections"] for item in section["items"]}
+    note_key = "MAN.21" if version == 6 else "MAN.22"
+    answers[note_key] = {"value": "", "notes": "Ângela / Field — inspeção"}
+    body = {
+        "charger_id": target, "work_item_id": item_id, "checklist_version": version, "base_revision": 0,
+        "status": "draft", "frozen_history": True, "payload": {
+            "answers": answers, "started": "2028-02-29T08:00:00Z", "finished": "2028-02-29T10:00:00Z",
+        },
+    }
+    staged = ok(api.put(path, headers=outgoing, json=body))
+    assert staged["template"]["frozen_upload"]
+    photo_url, image = add_photo(api, outgoing, path)
+    before = ok(api.get(path, headers=admin))
+
+    # The report is already closed on the technician's device. Only that
+    # device still has all the evidence needed to finish this upload.
+    if channel == "share":
+        share = {"technician": partner_id, "previous": owner_id,
+                 "handoff": {"report_id": rid, "base_revision": 1}}
+        assert api.put(job + "/share", headers=admin, json=share).status_code == 409
+    elif channel == "crew":
+        # A dispatcher changes the crew during the last upload. Preserve
+        # the visit, assignment and revision until the owner has another grant.
+        edit = {**plan_body, "revision": 1, "technicians": [partner_id]}
+        blocked = api.put(order, headers=admin, json=edit)
+        assert blocked.status_code == 409 and "sincronização" in blocked.json()["detail"]
+        api.put(f"/api/contracts/{charger['contract_id']}/users/{owner_id}", headers=admin).raise_for_status()
+        assert ok(api.put(order, headers=admin, json=edit))["revision"] == 2
+    elif channel == "console":
+        with pytest.raises(ValueError, match="sincronização"):
+            command(app, ["reports", "owner", rid, partner_id])
+    else:
+        response = api.post(path + "/owner", headers=admin, json={
+            "base_revision": 1, "owner_id": partner_id,
+        })
+        assert response.status_code == 409
+        assert "sincronização" in response.json()["detail"]
+
+    assert ok(api.get(path, headers=outgoing)) == before
+    if channel == "share":
+        assert job_summary(api, admin, target)["technician"] == owner_id
+    # Retry the uploaded photo after a lost response and finish the transfer.
+    ok(api.put(photo_url, headers=outgoing, data={"checkpoint": "FIN.03", "base_revision": "1"},
+               files={"file": ("site.png", image, "image/png")}))
+    add_signature(api, outgoing, rid, body["payload"])
+    closed = ok(api.put(path, headers=outgoing, json={**body, "status": "closed", "base_revision": 1}))
+    assert closed["template"]["version"] == version
+    assert "frozen_upload" not in closed["template"]
+    assert closed["payload"]["answers"][note_key] == answers[note_key]
+    assert api.get(photo_url, headers=outgoing).content == image
+
+
+def test_previous_impeded_upload_does_not_block_return_crew_change(field):
+    api, admin, charger, _ = field
+    owner_id, outgoing = account(api, admin, "outbound-upload")
+    partner_id, incoming = account(api, admin, "return-upload")
+    target, _ = intervention(api, admin, charger, "commissioning")
+    order, item, _ = plan(api, admin, [owner_id], target)
+    path = f"/api/reports/{uuid4()}"
+    note = {"value": "", "notes": OBSERVATION}
+    staged = {
+        "charger_id": target, "work_item_id": item, "checklist_version": 6, "base_revision": 0,
+        "status": "draft", "frozen_history": True, "payload": {
+            "answers": {"MAN.21": note}, "started": "2028-02-29T08:00:00Z", "finished": "2028-02-29T10:00:00Z",
+        },
+    }
+    ok(api.put(path, headers=outgoing, json=staged))
+    photo, original = add_photo(api, outgoing, path)
+    mark_impeded(api, order, item, outgoing)
+
+    new_order, visit, plan_body = plan(api, admin, [owner_id, partner_id], target)
+    edit = {**plan_body, "revision": 1, "technicians": [partner_id]}
+    assert ok(api.put(new_order, headers=admin, json=edit))["revision"] == 2
+    fresh = ok(api.put(f"/api/reports/{uuid4()}", headers=incoming, json=draft_body(target, visit)))
+    assert fresh["work_item_id"] == visit
+    assert api.get(photo, headers=outgoing).content == original
+    assert ok(api.get(path, headers=outgoing))["work_item_recovery"]
+    assert api.delete(photo, headers=outgoing, params={"base_revision": 1}).status_code == 403
+
+
 def test_transfer_between_current_crew_members(field):
     api, admin, charger, _ = field
     first_id, first = account(api, admin, "first")

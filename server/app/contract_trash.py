@@ -75,6 +75,8 @@ def purge_charger_reports(db, charger_id):
     )
     for operation in operations:
         db.execute(operation.execution_options(synchronize_session=False))
+    from .revisions import purge_chargers
+    purge_chargers(db, [charger_id])
 
 
 def reattach_charger(db, charger, *, restore=False):
@@ -170,7 +172,11 @@ def purge_contract(db, contract, entry, instant):
         delete(Assignment).where(Assignment.contract_id == cid),
         delete(Charger).where(Charger.contract_id == cid),
     ]
+    # Delete working attachments before shared originals, then remove chargers.
+    from .revisions import purge_chargers
     for operation in operations:
+        if operation.table.name == "chargers":
+            purge_chargers(db, chargers)
         db.execute(operation.execution_options(synchronize_session=False))
     db.add(
         Audit(id=str(uuid.uuid4()), user_id=entry.deleted_by, action="contract.purge", target=cid)

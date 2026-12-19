@@ -189,6 +189,28 @@ def test_correction_updates_shared_station_and_preserves_history(correction_case
         assert all(station.verified_fields[field]['report_id'] == working['id'] for field in FIELDS.values())
 
 
+@pytest.mark.parametrize("old", [None, {"value": None, "notes": ""}])
+def test_correction_accepts_identity_missing_from_frozen_answer(correction_case, old):
+    client, headers, _, app, original = correction_case
+    with app.state.factory() as db:
+        source = db.get(Report, original["id"])
+        payload = deepcopy(source.payload)
+        payload["answers"]["EST.02"] = old
+        source.payload = payload
+        db.commit()
+
+    working = start(correction_case)
+    original_path = "/api/reports/" + original["id"]
+    assert client.get(original_path, headers=headers).json()["payload"]["answers"]["EST.02"] == old
+    manufacturer = "Ângela / Field — Inspeção"
+    request = edited_body(working, {"EST.02": manufacturer})
+    saved = commit(correction_case, working, request)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["snapshot"]["charger"]["manufacturer"] == manufacturer
+    assert charger_row(correction_case)["details"]["manufacturer"] == manufacturer
+    assert commit(correction_case, working, request).json() == saved.json()
+
+
 def test_staged_or_cancelled_identity_edit_does_not_change_station(correction_case):
     c, headers, _, _, original = correction_case
     before = charger_row(correction_case)['details']

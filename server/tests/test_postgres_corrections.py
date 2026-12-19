@@ -7,6 +7,23 @@ No production URL is accepted; unset LEM_TEST_POSTGRES_URL skips these cases.
 import pytest
 
 from test_postgres_branding import postgres_setup
+from test_maintenance_v7 import (
+    test_photo_retry_identifies_the_exact_migrated_replacement,
+    test_replacement_during_sync_read,
+)
+from test_question_identity import test_versioned_layout_normalizes_only_retained_editable_answers
+from test_report_revisions import (
+    test_compare_revision_permissions_and_dates,
+    test_console_cancel_detects_a_photo_uploaded_during_confirmation,
+    test_console_delete_after_competing_correction,
+    test_retire_keep_media_reuse_code_repeat_and_export,
+    test_history_change_dates_cancel_permissions_and_purge,
+    test_old_inline_report_and_changed_attachment,
+    test_restore_across_correction_keeps_intervening_versions_and_media,
+    test_restore_guards_rollback_and_concurrent_retry,
+    test_multiple_missed_corrections_and_final_deletion,
+    test_restore_retry_after_opening_another_copy,
+)
 from test_report_corrections import (
     correction_case,
     test_remove_cloned_evidence_without_reading_its_bytes,
@@ -14,6 +31,7 @@ from test_report_corrections import (
     test_cancel_racing_commit_never_removes_both_reports,
 )
 from test_correction_identity import (
+    test_correction_accepts_identity_missing_from_frozen_answer,
     test_second_admin_corrects_identity_on_a_historical_report,
     test_upgrade_preserves_pending_corrections_and_checks_later_station_writes,
     test_correction_updates_shared_station_and_preserves_history,

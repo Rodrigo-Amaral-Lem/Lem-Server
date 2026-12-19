@@ -158,7 +158,10 @@ def close_identity(db, charger, report, payload, actor_id, *, correction=None):
         value = payload.get('answers', {}).get(checkpoint, {}).get('value', '').strip()
         if value and not not_applicable(value) and value != historical[field]:
             if len(value) > 500:
-                raise ValueError(f'{checkpoint}: máximo 500 caracteres')
+                from .checklist import display_code
+                code = next((display_code(item) for section in report.template["sections"]
+                             for item in section["items"] if item["id"] == checkpoint), checkpoint)
+                raise ValueError(f'{code}: máximo 500 caracteres')
             changes[field] = value
     if not changes:
         return snapshot
