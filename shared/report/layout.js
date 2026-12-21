@@ -79,6 +79,39 @@ function renderReport(report, styles, host) {
         }
     }
     function image(source, x, top, w, h) { host.image(source, x, top, w, h); }
+    var photoGap = 15, photoColumn = (width - photoGap) / 2;
+    function drawEvidenceRow(first, second) {
+        var entries = second ? [first, second] : [first];
+        var height = 0;
+        entries.forEach(function(entry) {
+            var maxWidth = entry.signed ? 240 : second ? photoColumn : 380;
+            var maxHeight = entry.signed ? 110 : 280;
+            var scale = Math.min(maxWidth / entry.size[0], maxHeight / entry.size[1]);
+            entry.w = entry.size[0] * scale;
+            entry.h = entry.size[1] * scale;
+            height = Math.max(height, entry.h);
+        });
+        if (!second) {
+            // Signatures and long captions keep the full text width.
+            room(height + 40);
+            image(first.path, left, y, first.w, first.h);
+            y += height + 5;
+            text(first.caption, 8, false, muted);
+            return;
+        }
+
+        // Reserve both images and their captions together, even across a page break.
+        var captionHeight = 5 + 13 + 3; // Gap, one 8 pt line and trailing space, as in text().
+        room(height + captionHeight);
+        entries.forEach(function(entry, index) {
+            var start = left + index * (photoColumn + photoGap);
+            var inset = (photoColumn - entry.w) / 2;
+            var captionFits = host.wrap(entry.caption, photoColumn - inset, 8, false).length === 1;
+            image(entry.path, start + inset, y, entry.w, entry.h);
+            host.text(entry.caption, captionFits ? start + inset : start, y + entry.h + 5, 8, false, muted);
+        });
+        y += height + captionHeight;
+    }
     image("data:" + style.png, left, 35, 165, 66);
     var logos = (presentation.client_logos || []).filter(function(logo) { return logo.id !== "Lem" && logo.id !== "CSMTEC"; }).slice(0, 2);
     for (var l = 0; l < logos.length; l++) image("data:" + logos[l].png, left + width - logos.length * 150 + l * 150, 35, 140, 66);
@@ -173,8 +206,19 @@ function renderReport(report, styles, host) {
             var signature = (payload.signatures || {})[id];
             var signaturePrefix = historicalRow ? "Assinatura histórica de " : "Assinatura de ";
             var signatureCaption = signature ? signaturePrefix + str(signature.signed_by) + " · " + host.date(signature.signed_at || "") : "";
+            // Only consecutive photos of this question share a row. A video,
+            // signature or unreadable file ends the row without reordering it.
+            var pendingPhoto = null;
+            function flushPhoto() {
+                if (pendingPhoto) drawEvidenceRow(pendingPhoto);
+                pendingPhoto = null;
+            }
             (report.photos || []).filter(function(photo) { return photo.checkpoint === id; }).forEach(function(photo) {
-                if (str(photo.mime).indexOf("video/") === 0) { text("Evidência " + code + " · Vídeo (ficheiro incluído na exportação ZIP)"); return; }
+                if (str(photo.mime).indexOf("video/") === 0) {
+                    flushPhoto();
+                    text("Evidência " + code + " · Vídeo (ficheiro incluído na exportação ZIP)");
+                    return;
+                }
                 var isSignature = signature && signature.photo_id === photo.id;
                 var historical = historicalSignatures[photo.id];
                 var caption = "Evidência " + code;
@@ -187,13 +231,23 @@ function renderReport(report, styles, host) {
                     if (historical.signed_at) caption += " · " + host.date(historical.signed_at);
                 }
                 var size = host.imageSize(photo.path);
-                if (size.length !== 2 || !size[0] || !size[1]) { text(caption + " · imagem ilegível; não foi possível incluí-la no PDF"); return; }
-                var signedImage = isSignature || historical;
-                var scale = Math.min((signedImage ? 240 : 380) / size[0], (signedImage ? 110 : 280) / size[1]);
-                var w = size[0] * scale, h = size[1] * scale;
-                room(h + 40); image(photo.path, left, y, w, h); y += h + 5;
-                text(caption, 8, false, muted);
+                if (size.length !== 2 || !size[0] || !size[1]) {
+                    flushPhoto();
+                    text(caption + " · imagem ilegível; não foi possível incluí-la no PDF");
+                    return;
+                }
+                var entry = {path: photo.path, size: size, caption: caption, signed: isSignature || historical};
+                if (entry.signed || host.wrap(caption, photoColumn, 8, false).length !== 1) {
+                    flushPhoto();
+                    drawEvidenceRow(entry);
+                } else if (pendingPhoto) {
+                    drawEvidenceRow(pendingPhoto, entry);
+                    pendingPhoto = null;
+                } else {
+                    pendingPhoto = entry;
+                }
             });
+            flushPhoto();
             // Older reports may retain the signer even when there is no matching image.
             if (signatureCaption) text(signatureCaption, 9);
             y += 8;

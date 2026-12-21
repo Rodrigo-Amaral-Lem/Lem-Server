@@ -11,7 +11,7 @@ from copy import deepcopy
 import pytest
 from pypdf import PdfReader
 from app.main import TEMPLATE
-from app.models import Contract, Report
+from app.models import Charger, Report, User
 from app.report_naming import EVIDENCE_EXTENSIONS, report_identifier, component, content_disposition
 from test_workflow import setup, upload, answers, add_signature
 
@@ -34,7 +34,7 @@ def test_bounded_unicode_names_and_header():
     assert unquote(header.split("filename*=UTF-8''")[1]) == name + ".pdf"
 
 
-def test_frozen_identifier_matches_catalogue_pdf_zip_and_original_uuid(setup):
+def test_current_exports_refresh_identity_without_rewriting_closed_report(setup):
     client, headers, contract, app = setup
     assert upload(client, headers, contract["id"], True).status_code == 200
     catalogue_url = f'/api/contracts/{contract["id"]}/chargers'
@@ -55,16 +55,33 @@ def test_frozen_identifier_matches_catalogue_pdf_zip_and_original_uuid(setup):
     assert closed.status_code == 200, closed.text
     document = closed.json()
     assert document["identifier"] == expected and document["id"] == rid
-    # Catalogue renaming must not rename historical reports or subsequent downloads.
+    # Edit the catalogue after closure. The original, its links and numbered
+    # revisions must remain available even when both public names change.
+    root = f'/api/contracts/{contract["id"]}'
+    previous = dict(company="Galp", year=2026, semester=1, kind="TRE")
+    change = dict(company="Âncora", year=2027, semester=2, kind="Field", previous=previous)
+    renamed = client.put(root + "/details", headers=headers, json=change)
+    renamed.raise_for_status()
+    name = renamed.json()["name"]
+    client.put(root + "/presentation", headers=headers, json={
+        "base_revision": 0, "issuer": "CSMTEC", "client_logos": [],
+    }).raise_for_status()
+    details = dict(address="Praça São João / Field Road", postal_code="4400-321", manufacturer="Fábrica",
+                   model="Fast 90", serial="DC-003", power="90", power_limit=0, connectors="CCS2",
+                   latitude="40.223806", longitude="-8.057222", region="Centro", energy_supply="Rede")
     with app.state.factory() as db:
-        db.get(Contract, contract["id"]).name = "Renamed live contract"
+        member = db.get(Charger, charger["id"])
+        member.external_id = member.station.external_id = "NEW-002"
+        member.details = details  # CPE was cleared and must not reappear.
         saved = db.get(Report, rid)
+        db.get(User, saved.owner_id).name = "José / Field team"
         schema = deepcopy(saved.template)
         old_item = next(item for section in schema["sections"] for item in section["items"] if item["id"] == "EST.15")
         old_item["label"] = old_item["label"].replace("(TPM)", "(POS)")
         saved.template = schema
         db.commit()
-    summary = client.get(catalogue_url, headers=headers).json()[0]["reports"][0]
+    members = client.get(catalogue_url, headers=headers).json()
+    summary = next(row for row in members if row["id"] == charger["id"])["reports"][0]
     assert summary["id"] == rid and summary["identifier"] == expected
     assert summary["finished"] == document["finished"]
     saved_doc = client.get(url, headers=headers).json()
@@ -76,6 +93,13 @@ def test_frozen_identifier_matches_catalogue_pdf_zip_and_original_uuid(setup):
     evidence_name = f'{expected}_{photo["id"]}.{ext}'
     assert evidence.status_code == 200 and evidence.headers["content-disposition"].startswith("inline;")
     assert unquote(evidence.headers["content-disposition"].split("filename*=UTF-8''")[1]) == evidence_name
+    assert saved_doc["snapshot"] == document["snapshot"]
+    original = client.get(url + "/revisions/1/pdf", headers=headers)
+    original.raise_for_status()
+    assert PdfReader(BytesIO(original.content)).metadata.title == expected
+
+    expected = "NEW-002_" + name
+    evidence_name = f'{expected}_{photo["id"]}.{ext}'
     for kind, extension in (("pdf", "pdf"), ("bundle", "zip")):
         result = client.get(url + "/" + kind, headers=headers)
         assert result.status_code == 200, result.text[:100]
@@ -83,7 +107,14 @@ def test_frozen_identifier_matches_catalogue_pdf_zip_and_original_uuid(setup):
         if kind == "bundle":
             with ZipFile(BytesIO(result.content)) as archive:
                 assert [name for name in archive.namelist() if name.endswith(".pdf")] == [expected + ".pdf"]
-                assert json.loads(archive.read(expected + ".json"))["identifier"] == expected
+                exported = json.loads(archive.read(expected + ".json"))
+                assert exported["identifier"] == expected and exported["id"] == rid
+                assert exported["revision"] == document["revision"]
+                assert exported["payload"] == document["payload"]
+                assert exported["snapshot"]["contract"]["name"] == name
+                assert exported["snapshot"]["charger"] == {
+                    **details, "power_unit": "kVA", "external_id": "NEW-002", "station_id": charger["station_id"],
+                }
                 assert archive.read(f'fotografias/{photo["checkpoint"]}/{evidence_name}') == evidence.content
                 pdf = archive.read(expected + ".pdf")
         else:
@@ -92,5 +123,23 @@ def test_frozen_identifier_matches_catalogue_pdf_zip_and_original_uuid(setup):
         assert reader.metadata.title == expected
         text = " ".join(page.extract_text() for page in reader.pages)
         assert expected in text.replace("\n", "")
+        cover = " ".join(reader.pages[0].extract_text().split())
+        for value in ("CSMTEC", name, "Cliente Âncora", "NEW-002", "José / Field team", "FECHADO",
+                      "90 kVA", "0 kVA", "01-07-2026 23:05:06", "02-07-2026 00:05:06",
+                      f'{expected} / {document["revision"]}', *details.values()):
+            assert str(value) in cover
+        assert contract["name"] not in cover and "PT0002000000000000AA" not in cover
         assert "(TPM)" in text and "Sem TPM" in text
         assert "POS referido pelo técnico" in text
+    assert client.get(url, headers=headers).json()["snapshot"] == document["snapshot"]
+    identity = client.get(url + "?include_identity=true", headers=headers).json()["export_identity"]
+    assert identity["contract"]["name"] == name
+    assert identity["charger"] == exported["snapshot"]["charger"]
+    pending = client.get(root + "/presentation", headers=headers, params={
+        "include_identity": True, "charger_id": charger["id"],
+    }).json()
+    assert pending["export_identity"] == identity
+    other = client.post("/api/contracts", headers=headers, json=previous).json()
+    denied = client.get(f'/api/contracts/{other["id"]}/presentation', headers=headers,
+                        params={"include_identity": True, "charger_id": charger["id"]})
+    assert denied.status_code == 404

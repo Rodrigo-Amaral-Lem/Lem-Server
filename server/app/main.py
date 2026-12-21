@@ -478,6 +478,27 @@ def create_app(url=None, bootstrap=True):
         ]
 
     # Serialize one report, including its frozen context/checklist and photograph metadata.
+    def export_identity(db, contract, charger=None):
+        """Read current identification without changing the saved visit or its checklist."""
+        job = db.get(interventions.Intervention, contract.id)
+        if job:
+            # The internal scope names the intervention, not its commercial contract.
+            current = interventions.report_context(db, job, contract.name)["contract"]
+        else:
+            current = {"name": contract.name, "company": contract.company, "year": contract.year,
+                       "semester": contract.semester, "kind": contract.kind}
+        identity = {"contract": current}
+        if charger is not None:
+            # A cleared field must stay empty. Do not merge old station details back in.
+            identity["charger"] = {**normalize_station_power(charger.details),
+                                   "external_id": charger.external_id, "station_id": charger.station_id}
+        return identity
+
+    def report_export_identity(db, document):
+        contract = db.get(Contract, document["contract_id"])
+        charger = db.get(Charger, document["charger_id"])
+        return export_identity(db, contract, charger)
+
     def report_json(db, r):
         owner = db.get(User, r.owner_id)
         projection_status = "closed" if r.template.get("frozen_upload") else r.status
@@ -714,10 +735,16 @@ def create_app(url=None, bootstrap=True):
         base_revision: int = Field(ge=0)
 
     @app.get("/api/contracts/{cid}/presentation")
-    def current_presentation(cid: str, response: Response, u=Depends(user_dep), db=Depends(db_dep)):
-        accessible(db, u, cid, scoped_listing=db.info.get("order_catalogue"))
+    def current_presentation(cid: str, response: Response, include_identity: bool = False,
+                             charger_id: str | None = None, u=Depends(user_dep), db=Depends(db_dep)):
+        contract = accessible(db, u, cid, target=charger_id, scoped_listing=db.info.get("order_catalogue"))
         response.headers["Cache-Control"] = "no-store"
-        return contract_presentation(db, cid)
+        style = contract_presentation(db, cid)
+        if include_identity:
+            # A pending local closure may not have a server report UUID yet.
+            charger = contract_charger(db, cid, charger_id) if charger_id else None
+            style["export_identity"] = export_identity(db, contract, charger)
+        return style
 
     @app.put("/api/contracts/{cid}/presentation")
     def update_presentation(cid: str, body: ReportPresentationInput, u=Depends(admin), db=Depends(db_dep)):
@@ -955,10 +982,14 @@ def create_app(url=None, bootstrap=True):
         note = charger.contract_note
         return {"contract_notes": note.text if note else "", "notes_revision": note.revision if note else 0}
 
-    def membership_notes(db, cid, charger_id):
+    def contract_charger(db, cid, charger_id):
         charger = db.get(Charger, charger_id)
         if charger is None or charger.contract_id != cid:
             raise HTTPException(404, "PCVE inexistente neste contrato")
+        return charger
+
+    def membership_notes(db, cid, charger_id):
+        charger = contract_charger(db, cid, charger_id)
         attached = db.get(DetachedCharger, charger_id) is None
         return charger, attached
 
@@ -1348,8 +1379,12 @@ def create_app(url=None, bootstrap=True):
         return {"exists": True, **sync_report(db, u, rid)}
 
     @app.get("/api/reports/{rid}")
-    def get_report(rid: str, include_stored_payload: bool = False, u=Depends(user_dep), db=Depends(db_dep)):
-        return sync_report(db, u, rid, include_stored_payload)
+    def get_report(rid: str, include_stored_payload: bool = False, include_identity: bool = False,
+                   u=Depends(user_dep), db=Depends(db_dep)):
+        document = sync_report(db, u, rid, include_stored_payload)
+        if include_identity:
+            document["export_identity"] = report_export_identity(db, document)
+        return document
 
     def sync_report(db, user, rid, include_stored_payload=False):
         # PostgreSQL READ COMMITTED and SQLite can expose a newer attachment
@@ -2403,6 +2438,14 @@ def create_app(url=None, bootstrap=True):
             report = closed_export_report(db, user, rid)
             if number is None:
                 document, series_id = report_json(db, report), None
+                # Only a current export follows the catalogue. Explicit revision
+                # downloads below keep their archived identification and filenames.
+                identity = report_export_identity(db, document)
+                if identity["contract"] is not None:
+                    original = document["snapshot"].get("contract") or {}
+                    identity["contract"] = {**original, **identity["contract"]}
+                document["snapshot"] = {**document["snapshot"], **identity}
+                document["identifier"] = report_identifier(document)
             else:
                 document, series_id = revision_document(db, report, number)
             if series_id:
@@ -2419,7 +2462,6 @@ def create_app(url=None, bootstrap=True):
             # for the renderer, ZIP assembly or a slow device receiving bytes.
             db.close()
 
-    # Render from the stored report snapshot and checklist, not today's imported charger details.
     @app.get("/api/reports/{rid}/pdf")
     def pdf(rid: str, _slot=Depends(export_admission), u=Depends(user_dep), db=Depends(db_dep)):
         return render_pdf(rid, u, db)

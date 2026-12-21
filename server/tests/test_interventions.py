@@ -242,11 +242,21 @@ def test_mixed_order_individual_grants_and_distinct_visits(backend, request, tod
     pdf.raise_for_status()
     text = PdfReader(BytesIO(pdf.content)).pages[0].extract_text()
     assert "CORRETIVA" in text and "Âncora" in text
+    # The commercial name can change, while the intervention reference is permanent.
+    coverage = next(row for row in client.get("/api/corrective-contracts", headers=admin).json()
+                    if row["id"] == old["id"])
+    renamed = client.put(f"/api/corrective-contracts/{old['id']}/details", headers=admin,
+                         json={**coverage, "name": "Reparação Field", "previous": coverage})
+    renamed.raise_for_status()
+    assert client.get(report, headers=tech).json()["snapshot"] == snapshot
     bundle = client.get(report + "/bundle", headers=tech)
     bundle.raise_for_status()
     with ZipFile(BytesIO(bundle.content)) as archive:
         metadata = json.loads(archive.read(saved.json()["identifier"] + ".json"))
         assert metadata["snapshot"]["intervention"] == snapshot["intervention"]
+        assert metadata["snapshot"]["contract"]["name"] == renamed.json()["name"]
+        cover = PdfReader(BytesIO(archive.read(metadata["identifier"] + ".pdf"))).pages[0].extract_text()
+        assert "Reparação Field" in cover and all_jobs[planned]["reference"] in cover
         assert any(n.startswith("fotografias/") for n in archive.namelist())
     commissioned_report = "/api/reports/" + str(uuid4())
     commissioning_payload = {**payload, "charger_id": commissioning_target, "work_item_id": rows[2]["id"]}
@@ -269,6 +279,8 @@ def test_mixed_order_individual_grants_and_distinct_visits(backend, request, tod
         completion["answers"][key] = {"value": "NA", "notes": "Sem acesso / No access"}
     client.put(commissioned_report, headers=tech, json={**commissioning_payload, "base_revision":1,
                "status":"closed", "payload":completion}).raise_for_status()
+    export = client.get(commissioned_report, headers=tech, params={"include_identity": True})
+    assert export.json()["export_identity"]["contract"] is None
     final_rows = order()["items"]
     assert [r["state"] for r in final_rows] == ["pending", "closed", "closed"]
     assert final_rows[2]["report_id"] == draft.json()["id"]

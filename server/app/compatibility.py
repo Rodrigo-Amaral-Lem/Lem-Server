@@ -11,7 +11,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.21.0"
+VERSION = "0.22.0"
 # Earlier apps still create v10 drafts and cannot migrate offline answers to v11.
 MINIMUM_CLIENT = "0.20.1"
 HEADER = "X-Lem-Client-Version"

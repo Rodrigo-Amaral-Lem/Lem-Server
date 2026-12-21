@@ -302,7 +302,15 @@ so a closed local report is normally sent as draft → evidence → closed.
 
 ## Export and background work
 
-PDF/ZIP rendering uses the saved report answers/identity and the contract's current presentation.
+PDF/ZIP rendering uses saved answers and current presentation. For a current report, refresh the
+contract and station fields on an export copy. Preserve the intervention reference, use current
+linked coverage where applicable and keep explicit revisions historical. Current exports may
+pair consecutive photos of the same question. Attachment bytes remain unchanged.
+
+GET `/api/reports/{rid}` and GET `/api/contracts/{cid}/presentation` accept
+`include_identity=true` to include `export_identity`. A presentation request may supply
+`charger_id` for a pending local closure. The server checks its scope before returning station
+details. Default responses and stored reports keep their original shape.
 `presentation` contains `issuer` (`Lem`/`CSMTEC`), `client_logos` (0–2 artwork entries),
 and its own `revision`; it appears in contract and full-report responses. Settings writes require
 administrator access and the contract write lock. Stale `base_revision` returns 409. Exports hold
@@ -366,7 +374,7 @@ the new evidence IDs; it must not refer to the source deleted after a successful
 
 Report responses and catalogue summaries expose a public `identifier` in the format
 `ID_Contrato`, derived from the charger and contract snapshot. Catalogue summaries supply
-start and finish separately. PDF and ZIP download headers use the identifier with UTF-8
+start and finish separately. PDF and ZIP download headers use the export identifier with UTF-8
 filename support. The archive contains the equally named PDF and JSON and groups original
 media by checkpoint. Media filenames share the identifier and add the evidence UUID.
 The photo list and exports use creation time followed by evidence ID. A rotation or crop
@@ -396,9 +404,11 @@ The forecast uses Europe/Lisbon wall times and defaults to 120 minutes per inter
 
 Assigned technicians record arrivals and departures through `PUT .../route/event`. Intervention completion and final arrival are separate events. Administrators use `PUT .../route/correction` to adjust, annul or reinstate a recorded event. Each correction stores its reason, original event, actor and time. Request IDs support safe retries. `DELETE .../route` removes the plan and preserves the order, ID sequence and recorded history.
 
-### Checklist v10 migration and compatibility
+### Checklist v11 migration and compatibility
 
-App/API 0.20.0 use checklist v10 and enforce a minimum client of 0.19.2 on login and authenticated requests in both modes. Editable v6 through v9 drafts and administrative corrections upgrade to v10. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
+App/API 0.22.0 enforce a minimum client of 0.20.1 on login and authenticated requests in both modes.
+Editable drafts and administrator corrections upgrade to v11. The migration archives EST.06 and
+CARG.05 for preventive and corrective work and retains both for commissioning. Closed reports and in-flight acknowledgements retain their historical form semantics. MAN.13 and MAN.20 use MAN.11. MAN.14 enforces 0–300 ms for blank or zero and 130–500 ms for Seletivo. For a positive custom limit, a measured time above it suggests NOK. An operator override is valid for the same configured and measured values. See the [report contract](../../Common/docs/report-contract.md).
 Sync can request `include_stored_payload=true` on a report GET. If the visible form has been
 projected, `stored_payload` provides the original answer snapshot for a lost evidence acknowledgement.
 Independent photo uploads also persist that migration before validating the projected checkpoint.

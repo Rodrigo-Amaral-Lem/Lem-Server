@@ -85,13 +85,14 @@ def test_shipped_policy_accepts_current_app(monkeypatch):
     monkeypatch.delenv("LEM_LATEST_CLIENT_VERSION", raising=False)
     monkeypatch.delenv("LEM_UPDATE_URL", raising=False)
     policy = ClientPolicy()
-    assert (policy.minimum, policy.latest) == ("0.20.1", "0.21.0")
+    assert (policy.minimum, policy.latest) == ("0.20.1", "0.22.0")
     assert not policy.evaluate("0.20.0")["compatible"]
     assert policy.evaluate("0.20.1")["compatible"]
     assert policy.evaluate("0.20.1")["update_available"]
     assert policy.evaluate("0.20.2")["update_available"]
-    assert not policy.evaluate("0.21.0")["update_available"]
-    assert not policy.evaluate("0.21.1")["compatible"]
+    assert policy.evaluate("0.21.0")["update_available"]
+    assert not policy.evaluate("0.22.0")["update_available"]
+    assert not policy.evaluate("0.22.1")["compatible"]
     for version in ("0.11.1", "0.11.0", "0.2.5", "0.2.6", "0.4.0", "0.5.2", "0.5.3", "0.5.4", "0.5.5", "0.6.0"):
         assert not policy.evaluate(version)["compatible"]
 
@@ -101,7 +102,8 @@ def test_shipped_policy_accepts_current_app(monkeypatch):
     [
         ("0.20.1", True),
         ("0.20.2", True),
-        ("0.21.0", False),
+        ("0.21.0", True),
+        ("0.22.0", False),
     ],
 )
 def test_shipped_policy_allows_compatible_login(tmp_path, monkeypatch, version, update):
@@ -121,7 +123,7 @@ def test_shipped_policy_allows_compatible_login(tmp_path, monkeypatch, version, 
         rejected = client.get("/api/work-orders", headers={**session, "X-Lem-Client-Version": "0.20.0"})
         assert rejected.status_code == 426
         detail = rejected.json()["detail"]
-        assert detail["latest_version"] == "0.21.0" and "0.21.0" in detail["message"]
+        assert detail["latest_version"] == "0.22.0" and "0.22.0" in detail["message"]
 
 
 @pytest.mark.parametrize(
@@ -144,6 +146,6 @@ def test_stale_environment_cannot_lower_the_mandatory_floor(monkeypatch, minimum
     monkeypatch.setenv("LEM_MIN_CLIENT_VERSION", minimum)
     monkeypatch.setenv("LEM_LATEST_CLIENT_VERSION", latest)
     policy = ClientPolicy()
-    assert (policy.minimum, policy.latest) == ("0.20.1", "0.21.0")
+    assert (policy.minimum, policy.latest) == ("0.20.1", "0.22.0")
     assert policy.evaluate("0.20.1")["compatible"]
     assert not policy.evaluate(latest)["compatible"]

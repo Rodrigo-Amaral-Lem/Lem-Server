@@ -32,7 +32,10 @@ lost acknowledgement. Use `test_maintenance_v7.py` to distinguish a replacement 
 separate upload and deletion. Check administrator closure after ownership transfer with
 `test_admin_reports.py`. Repeat concurrency and restore cases with `test_postgres_corrections.py`
 using the isolated PostgreSQL fixture. Run compatibility and release alignment tests for both
-authentication modes, including rejection of 0.19.1 at login and on authenticated requests.
+authentication modes, including rejection of 0.20.0 at login and on authenticated requests.
+Verify the update notice on 0.21.0 and admission of 0.22.0. Use `test_report_naming.py` and
+`test_interventions.py` to compare current downloads with a selected historical revision
+after renaming a contract, editing a station or updating commercial coverage.
 
 ## What the suites cover
 
@@ -184,9 +187,9 @@ administrators trying to reset each other must both be rejected without deadlock
 `test_postgres_password_reset.py` repeats the role/session/concurrency cases using the disposable
 loopback-only PostgreSQL fixture and `LEM_TEST_POSTGRES_URL` described above.
 
-## Work-order routes and checklist v10
+## Work-order routes and checklist v11
 
-Exercise `test_work_routes.py` against SQLite and isolated PostgreSQL with synthetic sites and mocked travel responses. Include a leg just below 120 seconds and one exactly at 120 seconds, edits to IDs and locations, recorded visits, removal of a route and concurrent or repeated corrections. Exercise `test_trip_time_and_recovery.py` with blank/zero and selective settings, each inclusive boundary, an unavailable reading and overrides in both directions for a positive delay. Use `test_form_evolution.py` for the editable v10 projection and the historical closed payload. Check the first question on page two in local and server PDF exports.
+Exercise `test_work_routes.py` against SQLite and isolated PostgreSQL with synthetic sites and mocked travel responses. Include a leg just below 120 seconds and one exactly at 120 seconds, edits to IDs and locations, recorded visits, removal of a route and concurrent or repeated corrections. Exercise `test_trip_time_and_recovery.py` with blank/zero and selective settings, each inclusive boundary, an unavailable reading and overrides in both directions for a positive delay. Use `test_form_evolution.py` for the editable v11 projection and the historical closed payload. Check the first question on page two in local and server PDF exports.
 
 ## Checklist v8 and recovery deadlines
 

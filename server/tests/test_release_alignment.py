@@ -21,7 +21,7 @@ def test_app_and_server_release_are_aligned(monkeypatch):
     assert 'setApplicationVersion(LEM_VERSION_NAME)' in (app_root / "app/src/main.cpp").read_text()
     assert 'set(LEM_VERSION_NAME "${PROJECT_VERSION}")' in cmake
     assert 'QT_ANDROID_VERSION_NAME "${LEM_VERSION_NAME}"' in cmake
-    assert 'set(LEM_VERSION_CODE 228 CACHE' in cmake
+    assert 'set(LEM_VERSION_CODE 229 CACHE' in cmake
     assert 'QT_ANDROID_VERSION_CODE ${LEM_VERSION_CODE}' in cmake
     for name in [".env.example", "install-ubuntu.sh"]:
         assert f"LEM_LATEST_CLIENT_VERSION={version}" in (root / "deploy" / name).read_text()
@@ -47,7 +47,7 @@ def test_entra_release_requires_v11_migration(monkeypatch):
         assert not policy.evaluate(prior)["compatible"]
     for previous in ("0.19.2", "0.20.0"):
         assert not policy.evaluate(previous)["compatible"]
-    for previous in ("0.20.1", "0.20.2"):
+    for previous in ("0.20.1", "0.20.2", "0.21.0"):
         prior_patch = policy.evaluate(previous)
         assert prior_patch["compatible"] and prior_patch["update_available"]
     current = policy.evaluate(VERSION)
