@@ -37,8 +37,9 @@ def test_published_storage_keys_and_legacy_rules():
             continue
         for field in ("kind", "measurement_unit", "measurement_key", "supports_signature"):
             assert item.get(field) == old[key].get(field), (key, field)
-    if TEMPLATE["version"] == 10:
-        assert corrected_draft_template(V10_TEMPLATE, "draft") == TEMPLATE
+    assert old.keys() - current.keys() == {"CARG.05", "EST.06"}
+    assert TEMPLATE["layout_from_versions"] == [10]
+    assert corrected_draft_template(V10_TEMPLATE, "draft") == correction_layout(V10_TEMPLATE, TEMPLATE)
     assert corrected_draft_template(V10_TEMPLATE, "closed") == V10_TEMPLATE
     assert all("display_code" not in item for item in old.values())
     measurements = {key for key, item in current.items() if item.get("copy_group") == "MAN"}
@@ -119,10 +120,11 @@ def test_versioned_layout_normalizes_only_retained_editable_answers(setup, monke
     for section in sections:
         section["items"] = [item for item in section["items"] if item["id"] != "SITE.06"]
     monkeypatch.setitem(TEMPLATE, "sections", sections)
-    monkeypatch.setitem(TEMPLATE, "layout_from_versions", [10])
-    monkeypatch.setitem(TEMPLATE, "version", 11)
+    version = TEMPLATE["version"]
+    monkeypatch.setitem(TEMPLATE, "layout_from_versions", [version])
+    monkeypatch.setitem(TEMPLATE, "version", version + 1)
     working = start((client, headers, contract, app, original))
-    assert working["template"]["version"] == 11
+    assert working["template"]["version"] == version + 1
     answers = working["payload"]["answers"]
     assert answers["SEG.07"] == {"value": "", "notes": note}
     assert answers["SITE.06"] == archived
@@ -146,14 +148,14 @@ def test_old_v10_correction_is_opt_in_and_keeps_signature(setup):
     original = client.get(path, headers=headers).json()
     assert original["template"] == V10_TEMPLATE
     working = start((client, headers, contract, app, original))
-    assert working["template"] == TEMPLATE
+    assert working["template"] == correction_layout(V10_TEMPLATE, TEMPLATE)
     assert working["payload"]["answers"] == original["payload"]["answers"]
     assert client.get(path, headers=headers).json() == original
     target = "/api/reports/" + working["id"]
     saved = client.post(target + "/correction/commit", headers=headers, json=body(working))
     assert saved.status_code == 200, saved.text
     result = saved.json()
-    assert result["template"] == TEMPLATE
+    assert result["template"] == working["template"]
     assert result["photos"][0]["digest"] == original["photos"][0]["digest"]
     assert result["payload"]["signatures"]["FIN.02"]["photo_id"] == result["photos"][0]["id"]
 
@@ -189,7 +191,7 @@ def test_reorder_and_reuse_display_number_preserves_answers_and_media(setup, tmp
         stored.template = deepcopy(V10_TEMPLATE)
         db.commit()
     initial = client.get(path, headers=headers).json()
-    assert initial["template"] == TEMPLATE
+    assert initial["template"] == correction_layout(V10_TEMPLATE, TEMPLATE)
     with app.state.factory() as db:
         assert db.get(Report, rid).template == V10_TEMPLATE  # GET is read-only.
 
@@ -202,7 +204,11 @@ def test_reorder_and_reuse_display_number_preserves_answers_and_media(setup, tmp
     assert upload.status_code == 200, upload.text
     with app.state.factory() as db:
         stored = db.get(Report, rid)
-        assert stored.template == TEMPLATE
+        # Only the server remembers that this revision has not received its first answers PUT.
+        assert stored.template == {
+            **initial["template"], "_v10_import": {"revision": 1, "keys": ["CARG.05", "EST.06"]},
+        }
+        assert client.get(path, headers=headers).json()["template"] == initial["template"]
         # Simulate a published reorganisation. The original question now appears
         # in another section. A different question occupies the former number.
         form = deepcopy(stored.template)
@@ -223,7 +229,7 @@ def test_reorder_and_reuse_display_number_preserves_answers_and_media(setup, tmp
     payload["answers"]["SEG.01"] = {"value": "OK", "notes": note}
     payload["answers"]["q_000127"] = {"value": "OK", "notes": "New question"}
     request = {"status": "draft", "payload": payload, "charger_id": report["charger_id"],
-               "base_revision": 1, "checklist_version": 10}
+               "base_revision": 1, "checklist_version": TEMPLATE["version"]}
     saved = client.put(path, headers=headers, json=request)
     assert saved.status_code == 200, saved.text
     assert client.put(path, headers=headers, json=request).status_code == 409

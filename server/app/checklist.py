@@ -18,6 +18,8 @@ V10_TEMPLATE = json.loads((SHARED / "checklist-v10.json").read_text(encoding="ut
 # Closed offline uploads retain the exact form that signed off their evidence.
 FROZEN_TEMPLATES = {version: json.loads((SHARED / f"checklist-v{version}.json").read_text(encoding="utf-8"))
                     for version in (6, 7, 8, 9)}
+FROZEN_TEMPLATES[10] = V10_TEMPLATE
+RETIRED_IN_V11 = frozenset({"EST.06", "CARG.05"})
 
 
 ALIASES = {
@@ -192,6 +194,62 @@ def historical_keys(template):
             for item in section["items"]}
 
 
+def _append_history(layout, archived):
+    if archived:
+        used = {display_code(item) for section in layout["sections"] for item in section["items"]}
+        serial = 1
+        for item in archived:
+            # Only the display code changes. Answers, assessments and every media
+            # checkpoint retain their immutable key, including evidence-only rows.
+            if not item.get("archived") or display_code(item) in used or not display_code(item).startswith("ANT."):
+                while f"ANT.{serial:03d}" in used:
+                    serial += 1
+                item["display_code"] = f"ANT.{serial:03d}"
+            used.add(display_code(item))
+            item["archived"] = True
+            item.pop("copy_group", None)
+        layout["sections"].append(dict(id="ANT", title="ANT - Registos anteriores", items=archived))
+
+
+def is_commissioning(snapshot):
+    return (snapshot.get("intervention") or {}).get("kind") == "commissioning"
+
+
+def v11_template(saved, *, commissioning=False):
+    """Move only the two retired keys, retaining the exact saved connector slots."""
+    result = deepcopy(with_display_codes(saved))
+    result.update(version=11, layout_from_versions=[10])
+    if commissioning:
+        return result
+
+    archived = [item for section in result["sections"] if section["id"] == "ANT"
+                for item in section["items"]]
+    result["sections"] = [section for section in result["sections"] if section["id"] != "ANT"]
+    for section in result["sections"]:
+        active = []
+        for item in section["items"]:
+            if item["id"] in RETIRED_IN_V11:
+                archived.append(dict(item, archived=True, archive_version=10,
+                                     original_code=display_code(item),
+                                     original_section=section.get("title") or section["id"]))
+            else:
+                active.append(item)
+        section["items"] = active
+    _append_history(result, archived)
+    return result
+
+
+def intervention_template(kind):
+    """Commissioning keeps the full v10 question set under the v11 protocol."""
+    if kind == "commissioning" and TEMPLATE["version"] == 11:
+        return v11_template(V10_TEMPLATE, commissioning=True)
+    return TEMPLATE
+
+
+def template_for_snapshot(snapshot):
+    return intervention_template((snapshot.get("intervention") or {}).get("kind"))
+
+
 def correction_layout(saved, current):
     """Reconcile a *new* editing copy by permanent key, never by position.
 
@@ -246,20 +304,7 @@ def correction_layout(saved, current):
             continue
         archived.append(dict(deepcopy(item), archived=True, archive_version=version,
                              original_code=display_code(item), original_section=section.get("title") or section["id"]))
-    if archived:
-        used = {display_code(item) for section in layout["sections"] for item in section["items"]}
-        serial = 1
-        for item in archived:
-            # Only the display code changes. Answers, assessments and every media
-            # checkpoint retain their immutable key, including evidence-only rows.
-            if not item.get("archived") or display_code(item) in used or not display_code(item).startswith("ANT."):
-                while f"ANT.{serial:03d}" in used:
-                    serial += 1
-                item["display_code"] = f"ANT.{serial:03d}"
-            used.add(display_code(item))
-            item["archived"] = True
-            item.pop("copy_group", None)
-        layout["sections"].append(dict(id="ANT", title="ANT - Registos anteriores", items=archived))
+    _append_history(layout, archived)
     # A template from before connector expansion may omit this list entirely.
     if "load_test_connectors" not in saved:
         layout.pop("load_test_connectors", None)
@@ -268,15 +313,15 @@ def correction_layout(saved, current):
     return result
 
 
-def corrected_draft_template(template, status, *, upgrade=True):
+def corrected_draft_template(template, status, *, upgrade=True, commissioning=False):
     """Apply current v6 draft rules/order and optional notes, preserving closed history."""
     if status != "draft" or (upgrade and template.get("frozen_upload")):
         return template
     if template.get("version") == 10 and upgrade:
-        return with_display_codes(template)
+        return v11_template(template, commissioning=commissioning)
     if template.get("version") in (8, 9) and upgrade:
         from .maintenance_migration import trip_mode_template
-        return with_display_codes(trip_mode_template(template))
+        return v11_template(trip_mode_template(template), commissioning=commissioning)
     if template.get("version") not in (6, 7):
         return template
     result = deepcopy(template)
@@ -359,19 +404,23 @@ def corrected_draft_template(template, status, *, upgrade=True):
     from .maintenance_migration import upgrade_template
     if upgrade:
         from .maintenance_migration import trip_mode_template
-        return with_display_codes(trip_mode_template(upgrade_template(result)))
+        return v11_template(trip_mode_template(upgrade_template(result)), commissioning=commissioning)
     return result
 
 
 def corrected_draft_payload(payload, template, status, *, upgrade=True, target_template=None):
     """Migrate editable legacy content; call with its ORIGINAL template/version."""
-    if status != "draft" or template.get("version") not in (6, 7, 8, 9, 10):
+    if status != "draft" or (upgrade and template.get("frozen_upload")):
+        return payload
+    if template.get("version") not in (6, 7, 8, 9, 10, 11):
         return payload
     result = deepcopy(payload)
     answers = result.get("answers", {})
     if not isinstance(answers, dict):
         return result  # HTTP validation reports malformed input, not a migration error.
     archived = historical_keys(target_template or template)
+    if upgrade and target_template is None and template["version"] <= 10:
+        archived.update(RETIRED_IN_V11)
     if upgrade:
         # Older drafts can store untouched text as null. Normalize only the
         # editable copy, preserving the original v6 entries for retired_answers.

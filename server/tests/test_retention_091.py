@@ -121,7 +121,7 @@ def test_ordinary_closure_recovery_get_uses_current_station_record(field, kind):
     _, _, order = make_order(api, admin, [owner_id], [job])
     rid = str(uuid4())
     path = f"/api/reports/{rid}"
-    body = draft_body(job, order["items"][0]["id"])
+    body = draft_body(job, order["items"][0]["id"], kind=kind)
     created = ok(api.put(path, headers=owner, json=body))
     assert created["snapshot"]["charger"]["model"] == charger["details"]["model"]
     add_signature(api, owner, rid, body["payload"])

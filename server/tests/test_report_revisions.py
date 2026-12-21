@@ -55,7 +55,7 @@ def test_retire_keep_media_reuse_code_repeat_and_export(setup, monkeypatch, tmp_
     payload["answers"].pop("SEG.07", None)
     add_signature(c, h, rid, payload)
     result = c.put(original_path, headers=h, json={
-        "base_revision": 1, "status": "closed", "checklist_version": 10,
+        "base_revision": 1, "status": "closed", "checklist_version": TEMPLATE["version"],
         "charger_id": report["charger_id"], "payload": payload})
     assert result.status_code == 200, result.text
     original = result.json()
@@ -73,7 +73,7 @@ def test_retire_keep_media_reuse_code_repeat_and_export(setup, monkeypatch, tmp_
     assert archive["id"] == "ANT"
     item, blank = archive["items"]
     assert item["id"] == "SEG.01" and item["label"] == removed["label"]
-    assert item["original_code"] == "SEG.01" and item["archive_version"] == 10
+    assert item["original_code"] == "SEG.01" and item["archive_version"] == TEMPLATE["version"]
     assert item["display_code"] == "ANT.001" and blank["id"] == "SEG.07"
     assert "SEG.07" not in working["payload"]["answers"]
     assert "q_fresh" not in working["payload"]["answers"]
@@ -143,7 +143,7 @@ def test_retire_keep_media_reuse_code_repeat_and_export(setup, monkeypatch, tmp_
             text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf)).pages)
             assert note in text
             if n > 1:
-                assert "ANT - Registos anteriores" in text and "Checklist v10" in text
+                assert "ANT - Registos anteriores" in text and f"Checklist v{TEMPLATE['version']}" in text
                 assert "Evidência ANT.001" in text and "SEG.01 · Verificação nova" in text
                 (tmp_path / "archived.pdf").write_bytes(pdf)
             else:
@@ -292,7 +292,7 @@ def test_retired_connector_and_reused_id_guard():
     current = deepcopy(TEMPLATE)
     current["version"] += 1
     assert correction_layout(saved, current) == saved
-    current["layout_from_versions"] = [10]
+    current["layout_from_versions"] = [saved["version"]]
     unversioned = {**saved, "version": None}
     assert correction_layout(unversioned, current) == unversioned
     section = next(row for row in current["sections"] if row["id"] == "CARG")
@@ -322,7 +322,7 @@ def test_video_only_question_and_signature_retirement(setup, monkeypatch):
     payload["answers"].pop("SEG.07", None)
     add_signature(c, h, rid, payload)
     result = c.put(path, headers=h, json={"base_revision": 1, "status": "closed",
-                   "checklist_version": 10, "charger_id": report["charger_id"], "payload": payload})
+                   "checklist_version": TEMPLATE["version"], "charger_id": report["charger_id"], "payload": payload})
     assert result.status_code == 200, result.text
     revised = deepcopy(TEMPLATE["sections"])
     for section in revised:

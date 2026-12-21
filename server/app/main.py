@@ -20,6 +20,7 @@ import json, os, secrets, hashlib, uuid, threading, asyncio, logging
 from contextlib import asynccontextmanager
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from pathlib import Path
+from typing import Annotated
 from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Request, Header, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -66,10 +67,11 @@ from .importer import analyse, parse, contract_workbook
 from .import_confirmation import check_preview, preview_id
 from .import_profiles import normalize_contract_notes, normalize_station_power
 from .images import InvalidImage, complete_jpeg_end, complete_png_end
-from .media import inspect_evidence
+from .media import MAX_BYTES as MAX_UPLOAD_BYTES, inspect_evidence
 from .checklist import (
     TEMPLATE, FROZEN_TEMPLATES, for_charger, corrected_draft_template, corrected_draft_payload,
     connector_alias, display_code, validate_identities, historical_keys,
+    intervention_template, template_for_snapshot, is_commissioning,
 )
 from .measurements import digits as measurement_digits, format_value, not_applicable, canonical, milliamp
 from .maintenance_rules import apply_assessments, reading as maintenance_reading
@@ -79,7 +81,7 @@ from .report_naming import EVIDENCE_EXTENSIONS, content_disposition, evidence_st
 from .contract_trash import (RETENTION, MEMBERSHIP_RETENTION, INTERVENTION_RETENTION, reattach_charger,
                              check_membership_revision, utc_now, purge_expired, purge_memberships)
 from .work_order_retention import purge_cancelled_orders
-from . import corrections, interventions, work_orders
+from . import corrections, draft_media, interventions, work_orders
 
 SESSION_LIFETIME = timedelta(days=365)
 from .evidence_cache import EvidenceCache, EvidenceResponse
@@ -162,7 +164,7 @@ def check_payload_size(payload):
         raise HTTPException(413, "Report demasiado grande. Reduza o texto das observações.")
 
 
-class ReportInput(BaseModel):
+class ReportFields(BaseModel):
     work_item_id: uuid.UUID | None = None
     station_identity_at_start: OpeningStationIdentity | None = None
     # A v6 report already closed offline still uploads photos in a draft staging phase.
@@ -173,6 +175,18 @@ class ReportInput(BaseModel):
     base_revision: int = Field(ge=0)
     status: str = "draft"
     payload: dict
+
+
+class CorrectionCommitInput(ReportFields):
+    # The migration manifest belongs to the preceding draft PUT only.
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReportInput(ReportFields):
+    v10_draft_media: dict[uuid.UUID, str] | None = Field(default=None, max_length=draft_media.MAX_FILES)
+    v10_draft_media_sizes: dict[uuid.UUID, Annotated[int, Field(strict=True, gt=0, le=MAX_UPLOAD_BYTES)]] | None = (
+        Field(default=None, max_length=draft_media.MAX_FILES)
+    )
 
 
 class AdminReportRevision(BaseModel):
@@ -475,8 +489,11 @@ def create_app(url=None, bootstrap=True):
             # Existing correction copies also receive the current form on GET;
             # the matching write projection persists under the report lock.
             from .legacy_correction import project
-            schema, payload, mapping = project(schema, payload, photos, r.snapshot, TEMPLATE)
+            schema, payload, mapping = project(schema, payload, photos, r.snapshot, template_for_snapshot(r.snapshot))
             photos = [dict(photo, checkpoint=mapping[photo["checkpoint"]]) for photo in photos]
+        projected_form = corrected_draft_template(
+            schema, projection_status, commissioning=is_commissioning(r.snapshot)
+        )
         technician = db.get(User, correction.original_owner_id) if correction and correction.state == "editing" else owner
         charger = db.get(Charger, r.charger_id)
         contract_id = charger.contract_id
@@ -514,9 +531,9 @@ def create_app(url=None, bootstrap=True):
             **station_update,
             "revision": r.revision,
             "status": r.status,
-            "payload": corrected_draft_payload(payload, schema, projection_status),
+            "payload": corrected_draft_payload(payload, schema, projection_status, target_template=projected_form),
             "snapshot": snapshot,
-            "template": corrected_draft_template(schema, projection_status),
+            "template": draft_media.public_template(projected_form),
             "started": r.started,
             "updated": r.updated,
             "finished": r.finished,
@@ -1396,14 +1413,19 @@ def create_app(url=None, bootstrap=True):
             # Explicitly reopening as a current draft abandons a rejected old
             # closure; remove the transfer marker and migrate in this transaction.
             r.template = {key: value for key, value in r.template.items() if key != "frozen_upload"}
+        # A media-only upload can persist the projection at the original base.
+        # The first answers PUT still owns its one opportunity to import offline edits.
+        importing = draft_media.take_import_keys(r)
+        if (not isinstance(body, ReportInput) or body.v10_draft_media is None
+                or body.checklist_version != 11 or body.status != "draft"):
+            importing = set()
         if legacy_closure:
             frozen = dict(r.template)
             if body.status == "draft": frozen["frozen_upload"] = True
             else: frozen.pop("frozen_upload", None)
             r.template = corrected_draft_template(frozen, r.status, upgrade=False)
         else:
-            persist_upgrade(db, r, TEMPLATE)
-            r.template = corrected_draft_template(r.template, r.status)
+            persist_upgrade(db, r, template_for_snapshot(r.snapshot))
         if body.checklist_version != r.template.get("version"):
             raise HTTPException(409, "A checklist mudou. Atualize a app e o report; a cópia local foi conservada")
         # Validate the projected text, not only the shorter inputs from which
@@ -1426,6 +1448,10 @@ def create_app(url=None, bootstrap=True):
         if not isinstance(answers, dict) or any(k not in items for k in answers):
             raise HTTPException(422, "Resposta/checkpoint inválido")
         archived = historical_keys(r.template)
+        if isinstance(body, ReportInput):
+            draft_media.register(db, r, body.v10_draft_media, body.v10_draft_media_sizes, importing, archived)
+        if body.status == "closed" and r.template.get("pending_v10_media"):
+            raise HTTPException(409, "Faltam evidências anteriores por enviar")
         if archived:
             # Archived fields are immutable even for an administrator. A missing
             # entry must never silently erase an observation or a signature.
@@ -1435,6 +1461,8 @@ def create_app(url=None, bootstrap=True):
                 if not isinstance(submitted, dict) or not isinstance(previous, dict):
                     raise HTTPException(422, "Histórico inválido")
                 protected = archived if field != "legacy_signatures" else previous.keys() | submitted.keys()
+                if field == "answers":
+                    protected = protected - (importing & submitted.keys())
                 if any((key in submitted) != (key in previous) or submitted.get(key) != previous.get(key)
                        for key in protected):
                     if field != "answers":
@@ -1447,7 +1475,7 @@ def create_app(url=None, bootstrap=True):
         if "answers" in body.payload:
             body.payload["answers"] = answers
         for key, a in answers.items():
-            if key in archived:
+            if key in archived and (key not in importing or a == r.payload.get("answers", {}).get(key)):
                 continue
             code = display_code(items[key])
             if (
@@ -1618,7 +1646,10 @@ def create_app(url=None, bootstrap=True):
             if admin_close:
                 # Match the owner's GET before validation migrates the stored form.
                 # Raw historical answers can have different IDs or null text fields.
-                projected = corrected_draft_payload(r.payload, r.template, r.status)
+                target = corrected_draft_template(
+                    r.template, r.status, commissioning=is_commissioning(r.snapshot)
+                )
+                projected = corrected_draft_payload(r.payload, r.template, r.status, target_template=target)
                 body.payload = {**projected, "started": r.started, "finished": now()}
         else:
             # One field draft per planned visit. Keep ordinary unplanned contract
@@ -1637,7 +1668,14 @@ def create_app(url=None, bootstrap=True):
             if body.base_revision != 0:
                 raise HTTPException(409, "Report inexistente com revisão diferente de zero")
             try:
-                checklist = for_charger(FROZEN_TEMPLATES[body.checklist_version] if legacy_closed else TEMPLATE, charger.details)
+                form = (FROZEN_TEMPLATES[body.checklist_version] if legacy_closed
+                        else intervention_template(job.kind if job else None))
+                if (body.v10_draft_media is not None and body.checklist_version == 11
+                        and body.status == "draft" and not (job and job.kind == "commissioning")):
+                    # An unsent older draft needs its original set of keys before
+                    # the ordinary locked migration, including evidence-only rows.
+                    form = FROZEN_TEMPLATES[10]
+                checklist = for_charger(form, charger.details)
                 # Older compatible clients still send the former Type 2 name.
                 # Compare physical connector order/count after alias normalization.
                 supplied_connectors = ([connector_alias(name) for name in body.load_test_connectors]
@@ -1785,7 +1823,9 @@ def create_app(url=None, bootstrap=True):
         corrections.desktop_admin(db, u)
         corrections.lock_report_users(db, rid)
         source = report_access(db, u, rid)
-        report, created = corrections.begin(db, u, source, body.id, body.base_revision, TEMPLATE)
+        report, created = corrections.begin(
+            db, u, source, body.id, body.base_revision, template_for_snapshot(source.snapshot)
+        )
         if created:
             audit(db, u, "report.correction.begin", report.id)
         result = report_json(db, report)
@@ -1793,12 +1833,14 @@ def create_app(url=None, bootstrap=True):
         return result
 
     @app.post("/api/reports/{rid}/correction/commit")
-    def commit_correction(rid: str, body: ReportInput, u=Depends(admin), db=Depends(db_dep)):
+    def commit_correction(rid: str, body: CorrectionCommitInput, u=Depends(admin), db=Depends(db_dep)):
         corrections.desktop_admin(db, u)
         corrections.lock_report_users(db, rid)
         lock_catalogue(db)
         report = report_access(db, u, rid)
-        report, previous = corrections.commit(db, u, report, body, validate_report_payload, TEMPLATE, report_json)
+        report, previous = corrections.commit(
+            db, u, report, body, validate_report_payload, template_for_snapshot(report.snapshot), report_json
+        )
         if previous:
             correction = db.get(ReportCorrection, report.id)
             db.execute(update(work_orders.WorkItem).where(work_orders.WorkItem.report_id == correction.source_id)
@@ -2002,7 +2044,7 @@ def create_app(url=None, bootstrap=True):
         # Accept those checkpoints for independent media uploads too, under the
         # same write lock/transaction. Invalid uploads roll the migration back.
         if r.status == "draft" and r.revision == base_revision:
-            persist_upgrade(db, r, TEMPLATE)
+            draft_media.upgrade_before_put(db, r, template_for_snapshot(r.snapshot))
         if checkpoint not in {i["id"] for s in r.template["sections"] for i in s["items"]}:
             raise HTTPException(422, "Checkpoint inválido")
         # Compare identity columns only; do not load the stored image for a retry.
@@ -2036,17 +2078,12 @@ def create_app(url=None, bootstrap=True):
         # image claim a new ID and prevent a subsequent complete upload.
         if incomplete_image:
             raise HTTPException(422, "Imagem inválida")
-        if checkpoint in historical_keys(r.template):
-            raise HTTPException(409, "As evidências históricas são apenas de leitura")
+        draft_media.consume(r, pid, checkpoint, replaces_id, len(data))
         if r.status == "closed":
             raise HTTPException(409, "Report fechado")
         if r.revision != base_revision:
             raise HTTPException(409, "Revisão alterada antes do envio da fotografia")
-        count, total = db.execute(
-            select(func.count(Photo.id), func.coalesce(func.sum(Photo.byte_size()), 0)).where(
-                Photo.report_id == rid
-            )
-        ).one()
+        count, total = draft_media.usage(db, rid)
         photo = Photo(
             id=pid,
             report_id=rid,
@@ -2076,8 +2113,9 @@ def create_app(url=None, bootstrap=True):
             photo.replacement_receipt = receipt
             count -= 1
             total -= original.size
-        if count >= 200 or total + len(data) > 400 * 1024 * 1024:
+        if count >= draft_media.MAX_FILES or total + len(data) > draft_media.MAX_REPORT_BYTES:
             raise HTTPException(413, "Máximo 200 evidências e 400 MiB por report")
+        draft_media.check_capacity(r.template, count + 1, total + len(data))
         db.add(photo)
         audit(db, u, "photo.add", pid)
         ack = {"id": pid, "digest": sha}
@@ -2137,7 +2175,11 @@ def create_app(url=None, bootstrap=True):
         if r.template.get("version", 0) < 6:
             correction = db.get(ReportCorrection, rid)
             editing_legacy = correction is not None and correction.state == "editing"
-        if editing_legacy or p.checkpoint in historical_keys(r.template):
+        # A GET can already expose retired rows before the first v11 write.
+        projected = corrected_draft_template(
+            r.template, r.status, commissioning=is_commissioning(r.snapshot)
+        )
+        if editing_legacy or p.checkpoint in historical_keys(projected):
             raise HTTPException(409, "As evidências históricas são apenas de leitura")
         # A direct removal from a correction draft can still have a current or
         # historical signature pointing at the cloned PNG. Unlink it in the

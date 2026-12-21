@@ -16,7 +16,7 @@ prepare = runpy.run_path(str(Path(__file__).resolve().parents[1] / "prepare-conf
         "0.1.28", "0.1.45", "0.1.52", "0.1.57", "0.2.0", "0.2.1", "0.2.2",
         "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.3.0", "0.3.1", "0.3.2", "0.4.0", "0.4.1",
         "0.5.0", "0.5.1", "0.5.2", "0.5.3", "0.5.4", "0.5.5", "0.6.0", "0.6.1", "0.10.0", "0.11.0", "0.11.2", "0.13.0", "0.14.0", "0.15.0", "0.15.1", "0.15.2", "0.15.3", "0.16.0", "0.16.1", "0.17.0",
-        "0.18.0", "0.18.1", "0.19.0", "0.19.1",
+        "0.18.0", "0.18.1", "0.19.0", "0.19.1", "0.20.0", "0.20.1", "0.20.2",
     ]
 )
 def test_promote_pinned_versions_without_changing_secrets(tmp_path, latest):
@@ -38,8 +38,8 @@ def test_promote_pinned_versions_without_changing_secrets(tmp_path, latest):
     )
     prepare(env, meta, out)
     result = out.read_text()
-    assert "LEM_LATEST_CLIENT_VERSION=0.20.0\n" in result
-    assert "LEM_MIN_CLIENT_VERSION=0.19.2\n" in result
+    assert "LEM_LATEST_CLIENT_VERSION=0.21.0\n" in result
+    assert "LEM_MIN_CLIENT_VERSION=0.20.1\n" in result
     assert "ADMIN_PASSWORD=PRIVATE_FIXTURE\n" in result
     assert out.stat().st_mode & 0o077 == 0
 

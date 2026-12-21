@@ -11,9 +11,9 @@ import os
 import re
 from urllib.parse import urlparse
 
-VERSION = "0.20.0"
-# Older editors allow changing or deleting archived answers and evidence.
-MINIMUM_CLIENT = "0.19.2"
+VERSION = "0.21.0"
+# Earlier apps still create v10 drafts and cannot migrate offline answers to v11.
+MINIMUM_CLIENT = "0.20.1"
 HEADER = "X-Lem-Client-Version"
 
 

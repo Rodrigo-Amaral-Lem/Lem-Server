@@ -234,18 +234,19 @@ def persist_upgrade(db, report, current_template=None, *, correction=False):
         return
     if report.status != "draft" or report.template.get("frozen_upload"):
         return
-    if report.template.get("version") == 10:
-        from .checklist import with_display_codes
-        report.template = with_display_codes(report.template)
-        return
-    if report.template.get("version") not in (6, 7, 8, 9):
+    if report.template.get("version") not in (6, 7, 8, 9, 10):
         return
     from sqlalchemy import update
     from .models import Photo
-    from .checklist import corrected_draft_payload, corrected_draft_template
+    from .checklist import corrected_draft_payload, corrected_draft_template, is_commissioning
     original = report.template
-    report.payload = corrected_draft_payload(report.payload, original, report.status)
-    report.template = corrected_draft_template(original, report.status)
+    target = corrected_draft_template(
+        original, report.status, commissioning=is_commissioning(report.snapshot)
+    )
+    report.payload = corrected_draft_payload(
+        report.payload, original, report.status, target_template=target
+    )
+    report.template = target
     if original["version"] >= 8:
         return  # Trip-mode rules keep the original checkpoint and evidence IDs.
     # One CASE expression maps each row from its original checkpoint exactly once.

@@ -12,10 +12,11 @@ from PIL import Image
 from sqlalchemy import event
 
 from app import main, work_orders
+from app.checklist import intervention_template
 from test_contract_notes import book
 from test_postgres_branding import postgres_setup
 from test_work_orders import account
-from test_workflow import TEMPLATE, add_signature, answers, setup, upload
+from test_workflow import add_signature, answers, setup, upload
 
 
 @pytest.fixture(params=["setup", "postgres_setup"], ids=["sqlite", "postgres"])
@@ -28,9 +29,10 @@ def membership(client, admin, contract):
     return client.get(f"/api/contracts/{contract['id']}/chargers", headers=admin).json()[0]["id"]
 
 
-def report(target):
-    return dict(charger_id=target, checklist_version=TEMPLATE["version"], status="draft", base_revision=0,
-                payload={"answers": answers(), "started": "2026-11-12T10:00:00Z"})
+def report(target, *, kind=None):
+    template = intervention_template(kind)
+    return dict(charger_id=target, checklist_version=template["version"], status="draft", base_revision=0,
+                payload={"answers": answers(template), "started": "2026-11-12T10:00:00Z"})
 
 
 @pytest.fixture

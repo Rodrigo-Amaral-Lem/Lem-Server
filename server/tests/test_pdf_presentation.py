@@ -139,7 +139,7 @@ def test_correction_pdf_keeps_copy_sources_and_retired_time_and_signature():
     saved["sections"] = [{"id": "MAN", "title": "Manutenção", "items": [
         original[key] for key in ("MAN.04", "MAN.12", "QVE.01", "FIN.02")]}]
     current = {
-        "id": saved["id"], "version": 11, "layout_from_versions": [10],
+        "id": saved["id"], "version": saved["version"] + 1, "layout_from_versions": [saved["version"]],
         "sections": [
             {"id": "MAN", "title": "Manutenção", "items": [
                 {"id": "q_new", "display_code": "MAN.12", "kind": "status", "label": "Novo / New"}]},

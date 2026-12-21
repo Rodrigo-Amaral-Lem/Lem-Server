@@ -30,7 +30,7 @@ def test_shared_connector_cases(case):
     assert generated["load_test_connectors"] == case["names"]
     items = next(s["items"] for s in generated["sections"] if s["id"] == "CARG")
     count = max(1, len(case["names"]))
-    assert [i["id"] for i in items[count:]] == ["CARG.04", "CARG.05", "CARG.06", "CARG.07"]
+    assert [i["id"] for i in items[count:]] == ["CARG.04", "CARG.06", "CARG.07"]
     assert [i["id"] for i in items[:count]] == [f"CARG.01.{n:02d}" for n in range(1, count + 1)]
     if "labels" in case:
         assert [i["label"] for i in items[:count]] == case["labels"]

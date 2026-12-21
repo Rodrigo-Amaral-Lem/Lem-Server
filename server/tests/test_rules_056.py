@@ -48,10 +48,10 @@ def test_generated_connector_rules_are_inherited_for_every_connector():
     assert labels['MAN.20']['label']=='Valor da resistência da terra'
     assert labels['MAN.21']['label']=='Verifique o estado dos filtros'
     assert all(labels[f'MAN.{i:02d}']['allow_status'] for i in range(16,21))
-    assert labels['CARG.05']['label']=='Verifique o correto funcionamento dos meters no carregador - tire fotografias'
+    assert 'CARG.05' not in labels
 
 
-@pytest.mark.parametrize('key',['SEG.01','CARG.01.01','CARG.05'])
+@pytest.mark.parametrize('key',['SEG.01','CARG.01.01'])
 def test_na_requires_a_reason_but_no_photo(setup,key):
     c,h,rid,body=report(setup)
     body['payload']['answers'][key]={'value':'NA','notes':''}
@@ -62,7 +62,7 @@ def test_na_requires_a_reason_but_no_photo(setup,key):
     assert r.status_code==200,r.text
 
 
-@pytest.mark.parametrize('key',['SEG.01','CARG.01.01','CARG.05'])
+@pytest.mark.parametrize('key',['SEG.01','CARG.01.01'])
 def test_ok_requires_an_actual_photo(setup,key):
     c,h,rid,body=report(setup)
     body['payload']['answers'][key]={'value':'OK','notes':''}

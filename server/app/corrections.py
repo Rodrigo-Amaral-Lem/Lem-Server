@@ -15,7 +15,7 @@ from .models import Report, ReportCorrection, DeletedReport, Photo, Charger, Sta
 from .stations import close_identity, identity_values, lock_catalogue, StationConflict, IDENTITY_FIELDS
 from .maintenance_migration import persist_upgrade
 from .checklist import corrected_draft_payload, correction_layout, historical_keys
-from . import revisions
+from . import draft_media, revisions
 
 
 def desktop_admin(db, user):
@@ -111,7 +111,7 @@ def begin(db, user, source, new_id, revision, current_template=None):
                 source.id, revision, user.id, "editing"):
             raise HTTPException(409, "Este identificador já pertence a outra operação")
         report = db.get(Report, new_id)
-        persist_upgrade(db, report, current_template, correction=True)
+        draft_media.upgrade_before_put(db, report, current_template, correction=True)
         return report, False
     source = db.scalar(select(Report).where(Report.id == source.id).with_for_update()
                        .execution_options(populate_existing=True))
@@ -176,15 +176,24 @@ def _identity_value(answers, key):
     return value.strip() if isinstance(value, str) else ""
 
 
+def _commit_digest(fields):
+    serialized = json.dumps(fields, sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(serialized.encode()).hexdigest()
+
+
 def commit(db, user, report, body, validate, current_template, serialize):
     """Return the replacement and its previous revision, or False on an exact retry."""
     desktop_admin(db, user)
     correction = db.get(ReportCorrection, report.id)
     if not correction or correction.editor_id != user.id:
         raise HTTPException(403, "Cópia de correção não pertence a este administrador")
-    fingerprint = hashlib.sha256(json.dumps(body.model_dump(exclude={"work_item_id"}), sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+    fields = body.model_dump(exclude={"work_item_id"})
+    fingerprint = _commit_digest(fields)
     if correction.state == "committed":
-        if correction.commit_digest != fingerprint:
+        # The first v11 server serialized this draft-only field as null even
+        # when the client omitted it. Older receipts used the current shape.
+        with_draft_default = _commit_digest({**fields, "v10_draft_media": None})
+        if correction.commit_digest not in (fingerprint, with_draft_default):
             raise HTTPException(409, "A correção já foi guardada com outros dados")
         # A restore or date edit keeps the UUID. Never acknowledge a later
         # revision as the result of this correction's original request.

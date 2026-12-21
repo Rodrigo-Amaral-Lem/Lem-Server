@@ -43,18 +43,39 @@ def test_draft_upgrade_and_closed_history():
 
 
 def test_connector_suggestions_and_measurement_labels():
-    from app.checklist import for_charger
-    expanded=for_charger(TEMPLATE, {'connectors':'CCS2, CCS2, T2'})
-    items={i['id']:i for s in expanded['sections'] for i in s['items']}
-    connectors=[i for key,i in items.items() if key.startswith('CARG.01.')]
-    assert len(connectors)==3
-    assert all(i['na_notes_default']=='Veículo usado não compatível' for i in connectors)
-    for key in ['MAN.11','MAN.13']:
-        assert 'intensidade' in items[key]['label'] and 'corrente' not in items[key]['label']
-    old=for_charger(FROZEN_TEMPLATES[7], {'connectors':'CCS2, CCS2, T2'})
-    for section in old['sections']:
-        for item in section['items']:
-            if item['id'].startswith('CARG.01.'): item.pop('na_notes_default',None)
-            if item['id'] in ['MAN.11','MAN.12']: item['label']=item['label'].replace('intensidade','corrente')
-    assert corrected_draft_template(old,'draft')==expanded
-    assert corrected_draft_template(old,'closed')==old
+    from app.checklist import V10_TEMPLATE, for_charger, intervention_template
+
+    charger = {"connectors": "CCS2, CCS2, T2"}
+    expanded = for_charger(TEMPLATE, charger)
+    items = {i["id"]: i for s in expanded["sections"] for i in s["items"]}
+    connectors = [i for key, i in items.items() if key.startswith("CARG.01.")]
+    assert len(connectors) == 3
+    assert all(i["na_notes_default"] == "Veículo usado não compatível" for i in connectors)
+    for key in ["MAN.11", "MAN.13"]:
+        assert "intensidade" in items[key]["label"] and "corrente" not in items[key]["label"]
+
+    old = for_charger(FROZEN_TEMPLATES[7], charger)
+    for section in old["sections"]:
+        for item in section["items"]:
+            if item["id"].startswith("CARG.01."):
+                item.pop("na_notes_default", None)
+            if item["id"] in ["MAN.11", "MAN.12"]:
+                item["label"] = item["label"].replace("intensidade", "corrente")
+
+    # A migrated maintenance draft also retains the two retired v10 rows.
+    history = []
+    for section in for_charger(V10_TEMPLATE, charger)["sections"]:
+        for item in section["items"]:
+            if item["id"] in ("EST.06", "CARG.05"):
+                history.append(dict(
+                    item, archived=True, archive_version=10, original_code=item["id"],
+                    original_section=section["title"], display_code=f"ANT.{len(history) + 1:03d}",
+                ))
+    assert [item["id"] for item in history] == ["EST.06", "CARG.05"]
+    expanded["sections"].append({"id": "ANT", "title": "ANT - Registos anteriores", "items": history})
+    migrated = corrected_draft_template(old, "draft")
+    assert migrated == expanded
+    assert corrected_draft_template(migrated, "draft") == migrated
+    commissioning = for_charger(intervention_template("commissioning"), charger)
+    assert corrected_draft_template(old, "draft", commissioning=True) == commissioning
+    assert corrected_draft_template(old, "closed") == old

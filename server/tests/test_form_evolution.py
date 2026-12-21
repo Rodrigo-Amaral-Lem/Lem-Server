@@ -2,6 +2,9 @@
 """Cross-language migration contracts; keep future form changes lossless/retryable."""
 from copy import deepcopy
 import json
+from io import BytesIO
+from uuid import uuid4
+from zipfile import ZipFile
 import os
 from pathlib import Path
 import random
@@ -9,25 +12,33 @@ import re
 import subprocess
 
 import pytest
-from app.checklist import V10_TEMPLATE, corrected_draft_template, corrected_draft_payload, for_charger
+from PIL import Image
+from pypdf import PdfReader
+from app.checklist import (
+    V10_TEMPLATE, corrected_draft_template, corrected_draft_payload, for_charger,
+    intervention_template, is_commissioning, historical_keys, with_display_codes,
+)
 from app.main import TEMPLATE, LEGACY_TEMPLATE, FROZEN_TEMPLATES
 from app.maintenance_migration import upgrade_checkpoint
 from app.models import Report
-from test_workflow import setup
+from test_workflow import add_signature, answers, setup, upload
 from test_maintenance_v7 import legacy_fixture
 
 
 def project(report):
     result = deepcopy(report)
     schema = result['template']
-    if result['status'] != 'draft' or schema.get('frozen_upload') or schema['version'] not in (6, 7, 8, 9, 10):
+    if result['status'] != 'draft' or schema.get('frozen_upload') or schema['version'] not in (6, 7, 8, 9, 10, 11):
         return result
+    target = corrected_draft_template(
+        schema, 'draft', commissioning=is_commissioning(report.get("snapshot", {}))
+    )
     for key in ('payload', '_inflight_payload'):
         if key in result:
-            result[key] = corrected_draft_payload(result[key], schema, 'draft')
+            result[key] = corrected_draft_payload(result[key], schema, 'draft', target_template=target)
     if 'photos' in result:
         result['photos'] = [dict(photo, checkpoint=upgrade_checkpoint(photo['checkpoint'], schema['version'])) for photo in result['photos']]
-    result['template'] = corrected_draft_template(schema, 'draft')
+    result['template'] = target
     return result
 
 
@@ -79,6 +90,14 @@ def cases():
     result.append({"status": "draft", "template": archived, "payload": payload,
                    "_inflight_payload": deepcopy(payload),
                    "photos": [{"id": "history", "checkpoint": "FIN.03"}]})
+    for kind in ("preventive", "corrective", "commissioning"):
+        for answers in ({}, {"CARG.05": {"value": "NOK", "notes": "Âmbito / Field — João"},
+                             "EST.06": {"value": None, "notes": "çã", "suggested_notes": "çã"}}):
+            saved = for_charger(with_display_codes(V10_TEMPLATE), {"connectors": "2x CCS2"})
+            payload = {"answers": answers}
+            result.append({"status": "draft", "snapshot": {"intervention": {"kind": kind}},
+                           "template": saved, "payload": payload, "_inflight_payload": deepcopy(payload),
+                           "photos": [{"id": "photo", "checkpoint": "CARG.05"}]})
     # Future/ancient versions cannot be reinterpreted by assuming that an ID or
     # unit still has today's meaning. New migrations need an explicit contract.
     for version in (3, TEMPLATE["version"] + 1, 99):
@@ -143,6 +162,27 @@ def native_projection(tmp_path, reports):
     source.write_text(json.dumps(reports, ensure_ascii=False), encoding='utf-8')
     subprocess.run([str(Path(binary).resolve()), str(source), str(output)], check=True, timeout=20)
     return json.loads(output.read_text(encoding='utf-8'))
+
+
+def test_v11_retirement_depends_on_intervention_and_keeps_permanent_keys(tmp_path):
+    details = {"connectors": "2x CCS2, T2"}
+    kinds = ("preventive", "corrective", "commissioning")
+    requests = [dict(operation="connectors", template=TEMPLATE, details=details, kind=k) for k in kinds]
+    generated = native_projection(tmp_path, requests)
+    saved = for_charger(with_display_codes(V10_TEMPLATE), details)
+    retired = {"EST.06", "CARG.05"}
+    for kind, form in zip(kinds, generated, strict=True):
+        assert form == for_charger(intervention_template(kind), details)
+        commissioning = kind == "commissioning"
+        assert not historical_keys(form)
+        keys = {row["id"] for group in form["sections"] for row in group["items"]}
+        assert retired & keys == (retired if commissioning else set())
+        assert {"EST.07", "CARG.06", "CARG.01.03"} <= keys
+        migrated = corrected_draft_template(saved, "draft", commissioning=commissioning)
+        assert historical_keys(migrated) == (set() if commissioning else retired)
+        assert [s for s in migrated["sections"] if s["id"] != "ANT"] == form["sections"]
+        assert migrated["load_test_connectors"] == saved["load_test_connectors"]
+        assert corrected_draft_template(saved, "closed") == saved
 
 
 def test_maintained_migration_reaches_the_canonical_form():
@@ -319,7 +359,7 @@ def test_rejected_frozen_upload_can_reopen_as_current_draft_atomically(setup):
     assert c.get(path, headers=h).json() == frozen
     saved = c.put(path, headers=h, json=data)
     assert saved.status_code == 200, saved.text
-    assert saved.json()['template']['version'] == 10
+    assert saved.json()['template']['version'] == 11
     assert 'frozen_upload' not in saved.json()['template']
     assert c.get(path, headers=h).json()['payload'] == upgraded['payload']
     assert {p['checkpoint'] for p in saved.json()['photos']} == {'MAN.24', 'EST.18'}
@@ -340,3 +380,117 @@ def test_projection_still_rejects_malformed_or_oversized_input(setup, bad_answer
         'payload': {'answers': bad_answers}})
     assert result.status_code == 422, result.text
     assert c.get(path, headers=h).json() == before
+
+
+@pytest.mark.parametrize("already_synced", [False, True])
+def test_v11_offline_history_is_imported_once_and_media_survive_retry(setup, already_synced):
+    client, headers, contract, app = setup
+    upload(client, headers, contract["id"], True).raise_for_status()
+    charger = client.get(f"/api/contracts/{contract['id']}/chargers", headers=headers).json()[0]
+    rid, pid = str(uuid4()), str(uuid4())
+    path = "/api/reports/" + rid
+    contents = BytesIO()
+    Image.new("RGB", (37, 45), "blue").save(contents, "PNG")
+    photo = ("Estação.png", contents.getvalue(), "image/png")
+    note = "Ângela — inspeção João / Field"
+    payload = {"answers": answers()}
+    payload["answers"]["EST.06"] = {"value": "NOK", "notes": note}
+    # CARG.05 only has a photo. Its transfer can finish after a lost draft ACK.
+    request = dict(charger_id=charger["id"], checklist_version=11, status="draft",
+                   base_revision=0, payload=payload, v10_draft_media={pid: "CARG.05"})
+    if already_synced:
+        original = {**request, "payload": {"answers": {}}}
+        del original["v10_draft_media"]
+        client.put(path, headers=headers, json=original).raise_for_status()
+        with app.state.factory() as db:
+            stored = db.get(Report, rid)
+            stored.template = for_charger(V10_TEMPLATE, charger["details"])
+            stored.payload = {"answers": {"EST.06": {"value": "OK", "notes": "Original"}}}
+            db.commit()
+        projected = client.get(path, headers=headers).json()
+        assert historical_keys(projected["template"]) == {"EST.06", "CARG.05"}
+        request["base_revision"] = 1
+        omitted = deepcopy(request)
+        del omitted["payload"]["answers"]["EST.06"]
+        assert client.put(path, headers=headers, json=omitted).status_code == 422
+
+    invalid = {**request, "v10_draft_media": {pid: "SEG.01"}}
+    assert client.put(path, headers=headers, json=invalid).status_code == 422
+    saved = client.put(path, headers=headers, json=request)
+    assert saved.status_code == 200, saved.text
+    revision = saved.json()["revision"]
+    assert client.put(path, headers=headers, json=request).status_code == 409
+    recovered = client.get(path, headers=headers).json()
+    assert recovered["payload"] == saved.json()["payload"]
+    assert recovered["template"]["pending_v10_media"] == {pid: "CARG.05"}
+    assert historical_keys(recovered["template"]) == {"EST.06", "CARG.05"}
+    altered = deepcopy(request)
+    altered["base_revision"] = revision
+    altered["payload"]["answers"]["EST.06"]["notes"] = "Changed"
+    assert client.put(path, headers=headers, json=altered).status_code == 422
+
+    add_signature(client, headers, rid, payload, revision=revision)
+    close = {**request, "base_revision": revision, "status": "closed"}
+    assert client.put(path, headers=headers, json=close).status_code == 409
+    data = {"base_revision": revision, "checkpoint": "CARG.05"}
+    route = path + "/photos/"
+    assert client.put(route + str(uuid4()), headers=headers, files={"file": photo}, data=data).status_code == 409
+    for _ in range(2):
+        client.put(route + pid, headers=headers, files={"file": photo}, data=data).raise_for_status()
+    assert client.delete(route + pid, headers=headers, params={"base_revision": revision}).status_code == 409
+    final = client.put(path, headers=headers, json=close)
+    assert final.status_code == 200, final.text
+    assert "pending_v10_media" not in final.json()["template"]
+    bundle = client.get(path + "/bundle", headers=headers)
+    bundle.raise_for_status()
+    with ZipFile(BytesIO(bundle.content)) as archive:
+        assert contents.getvalue() in [archive.read(f) for f in archive.namelist() if pid in f]
+        pdf = PdfReader(BytesIO(archive.read(next(f for f in archive.namelist() if f.endswith(".pdf")))))
+        text = " ".join(" ".join(page.extract_text().split()) for page in pdf.pages)
+        assert note in text and "EST.06" in text and "CARG.05" in text
+
+
+def test_v10_frozen_closure_then_correction_keeps_original_until_commit(setup):
+    from test_report_corrections import body, start
+    from test_report_delete import evidence_digest
+
+    client, auth, contract, app = setup
+    headers = {**auth, "X-Lem-Client-Platform": "windows"}
+    upload(client, headers, contract["id"], True).raise_for_status()
+    charger = client.get(f"/api/contracts/{contract['id']}/chargers", headers=headers).json()[0]
+    rid = str(uuid4())
+    path = "/api/reports/" + rid
+    payload = {"answers": answers(), "started": "2026-11-01T09:00:00Z", "finished": "2026-11-01T10:00:00Z"}
+    for key in ("EST.06", "CARG.05"):
+        payload["answers"][key] = {"value": "NA", "notes": "Inspeção Ângela / Not available"}
+    staged = dict(charger_id=charger["id"], checklist_version=10, frozen_history=True,
+                  base_revision=0, status="draft", payload=payload)
+    client.put(path, headers=headers, json=staged).raise_for_status()
+    assert client.get(path, headers=headers).json()["template"]["version"] == 10
+    add_signature(client, headers, rid, payload)
+    result = client.put(path, headers=headers, json={**staged, "status": "closed", "base_revision": 1})
+    result.raise_for_status()
+    original = client.get(path, headers=headers).json()
+    assert original["template"]["version"] == 10
+    case = (client, headers, contract, app, original)
+    working = start(case)
+    assert working["template"]["version"] == 11
+    assert historical_keys(working["template"]) == {"EST.06", "CARG.05"}
+    target = "/api/reports/" + working["id"]
+    request = body(working)
+    rejected = deepcopy(request)
+    del rejected["payload"]["answers"]["CARG.05"]
+    assert client.post(target + "/correction/commit", headers=headers, json=rejected).status_code == 422
+    assert client.get(path, headers=headers).json() == original
+    client.delete(target, headers=headers, params={
+        "base_revision": working["revision"], "evidence_digest": evidence_digest(working)
+    }).raise_for_status()
+    assert client.get(path, headers=headers).json() == original
+    replacement = start(case)
+    commit = "/api/reports/" + replacement["id"] + "/correction/commit"
+    for _ in range(2):
+        saved = client.post(commit, headers=headers, json=body(replacement))
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["payload"]["answers"]["CARG.05"] == payload["answers"]["CARG.05"]
+        assert saved.json()["photos"][0]["digest"] == original["photos"][0]["digest"]
+    assert client.get(path, headers=headers).status_code == 410

@@ -9,6 +9,7 @@ from zipfile import ZipFile
 import pytest
 from pypdf import PdfReader
 from app import contract_trash
+from app.checklist import intervention_template
 from app.main import TEMPLATE, FROZEN_TEMPLATES
 from app.measurements import format_value
 from app.models import ContractTrash, RemovedCharger, RemovedCoverage, Report, Photo
@@ -25,8 +26,8 @@ def station(api, headers, contract):
     return ok(api.get(f"/api/contracts/{contract['id']}/chargers", headers=headers))[0]
 
 
-def create_report(api, headers, target, version=TEMPLATE["version"], closed=False):
-    schema = TEMPLATE if version == TEMPLATE["version"] else FROZEN_TEMPLATES[version]
+def create_report(api, headers, target, version=TEMPLATE["version"], closed=False, kind=None):
+    schema = intervention_template(kind) if version == TEMPLATE["version"] else FROZEN_TEMPLATES[version]
     answers = {item["id"]: {"value": "NA", "notes": "Veículo em carga / busy"}
                for section in schema["sections"] for item in section["items"]}
     payload = {"answers": answers, "started": "2026-11-10T09:00:00Z", "finished": "2026-11-10T11:00:00Z"}
@@ -226,7 +227,7 @@ def test_job_48_hours_exact_recovery_is_admin_only_and_preserves_draft(request, 
     assert api.put(job, headers=h, json={"kind":kind, "station_id":charger["station_id"]}).status_code == 409
     next_key, next_path = intervention(api, h, charger, kind)
     assert next_key != key
-    create_report(api, h, next_key, closed=True)
+    create_report(api, h, next_key, closed=True, kind=kind)
     assert api.post(next_path + "/trash", headers=h, json=confirm).status_code == 409
 
 
@@ -531,7 +532,7 @@ def test_closure_racing_with_request_deletion_keeps_one_consistent_result(reques
     api, h, c, _ = request.getfixturevalue(backend)
     charger = station(api, h, c)
     key, job = intervention(api, h, charger, "commissioning")
-    path, photo, image = create_report(api, h, key)
+    path, photo, image = create_report(api, h, key, kind="commissioning")
     draft = ok(api.get(path, headers=h))
     add_signature(api, h, draft["id"], draft["payload"], revision=draft["revision"])
     closure = dict(checklist_version=TEMPLATE["version"], charger_id=key, base_revision=draft["revision"],

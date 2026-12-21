@@ -1,6 +1,6 @@
 {
   "id": "pcve-maintenance",
-  "version": 10,
+  "version": 11,
   "title": "Manutenção preventiva de PCVE",
   "sections": [
     {
@@ -295,13 +295,6 @@
           "id": "EST.05",
           "display_code": "EST.05",
           "label": "Fotografia da chapa de características",
-          "kind": "status",
-          "photo_required": true
-        },
-        {
-          "id": "EST.06",
-          "display_code": "EST.06",
-          "label": "Verifique o ID da estação",
           "kind": "status",
           "photo_required": true
         },
@@ -668,14 +661,6 @@
           "photo_required": false
         },
         {
-          "id": "CARG.05",
-          "display_code": "CARG.05",
-          "label": "Verifique o correto funcionamento dos meters no carregador - tire fotografias",
-          "kind": "status",
-          "photo_required": true,
-          "na_notes_required": true
-        },
-        {
           "id": "CARG.06",
           "display_code": "CARG.06",
           "label": "Verifique o funcionamento das luzes e ventiladores",
@@ -724,5 +709,8 @@
         }
       ]
     }
+  ],
+  "layout_from_versions": [
+    10
   ]
 }

@@ -230,6 +230,9 @@ def test_mixed_order_individual_grants_and_distinct_visits(backend, request, tod
     snapshot = saved.json()["snapshot"]
     assert snapshot["intervention"]["kind"] == "corrective" and snapshot["contract"]["name"] == old["name"]
     assert saved.json()["identifier"] == label + "_" + all_jobs[planned]["reference"]
+    retired = {"CARG.05", "EST.06"}
+    assert retired.isdisjoint(item["id"] for section in saved.json()["template"]["sections"]
+                              for item in section["items"])
     closed = {"answers":answers()}
     add_signature(client, tech, rid, closed)
     client.put(report, headers=tech, json={**payload,"base_revision":1,"status":"closed","payload":closed}).raise_for_status()
@@ -258,6 +261,12 @@ def test_mixed_order_individual_grants_and_distinct_visits(backend, request, tod
     assert draft.json()["work_item_id"] == rows[2]["id"]
     completion = {"answers": answers()}
     add_signature(client, tech, draft.json()["id"], completion)
+    missing = client.put(commissioned_report, headers=tech, json={
+        **commissioning_payload, "base_revision": 1, "status": "closed", "payload": completion,
+    })
+    assert missing.status_code == 422 and all(key in missing.text for key in retired)
+    for key in retired:
+        completion["answers"][key] = {"value": "NA", "notes": "Sem acesso / No access"}
     client.put(commissioned_report, headers=tech, json={**commissioning_payload, "base_revision":1,
                "status":"closed", "payload":completion}).raise_for_status()
     final_rows = order()["items"]
@@ -276,6 +285,8 @@ def test_mixed_order_individual_grants_and_distinct_visits(backend, request, tod
         assert done["template"]["version"] == TEMPLATE["version"]
         if kind == "commissioning":
             completion = {"answers": answers()}
+            for key in retired:
+                completion["answers"][key] = {"value": "NA", "notes": "Sem acesso / No access"}
             add_signature(client, tech, done["id"], completion)
             endpoint = "/api/reports/" + done["id"]
             client.put(endpoint, headers=tech, json={**payload, "charger_id":target, "work_item_id":None,
@@ -321,6 +332,8 @@ def test_ordered_commissioning_respects_start_and_can_be_rescheduled(backend, re
             "technicians": [technician], "targets": [target]}
     client.put(f"/api/work-orders/{future}", headers=admin, json=plan).raise_for_status()
     completion = {"answers": answers()}
+    for key in ("EST.06", "CARG.05"):
+        completion["answers"][key] = {"value": "NA", "notes": "Sem acesso / No access"}
     add_signature(client, tech, report_id, completion)
     close = {**draft, "base_revision": 1, "status": "closed", "payload": completion}
     too_early = client.put(endpoint, headers=tech, json=close)

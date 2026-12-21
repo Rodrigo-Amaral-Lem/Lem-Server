@@ -68,10 +68,10 @@ def upload(c, h, cid, commit=False, data=None):
     )
 
 
-def answers():
+def answers(template=TEMPLATE):
     return {
         i["id"]: {"value": "NA", "notes": "Sem conector/veículo disponível" if i.get("na_notes_required") else ""}
-        for s in TEMPLATE["sections"]
+        for s in template["sections"]
         for i in s["items"]
     }
 

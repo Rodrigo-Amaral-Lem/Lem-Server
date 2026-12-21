@@ -54,8 +54,8 @@ def job_summary(api, headers, job_id):
     return next(scope["intervention"] for scope in scopes if scope["id"] == job_id)
 
 
-def draft_body(target, item=None):
-    body = report(target)
+def draft_body(target, item=None, *, kind=None):
+    body = report(target, kind=kind)
     if item:
         body["work_item_id"] = item
     body["payload"]["answers"]["FIN.03"] = {"value": "", "notes": OBSERVATION}
@@ -138,7 +138,7 @@ def test_return_visit_preserves_old_draft_and_finishes_new_report(field, kind):
     target, _ = intervention(api, admin, charger, kind)
     outbound, old_item, _ = plan(api, admin, [first_id], target)
     old_path = f"/api/reports/{uuid4()}"
-    old_body = draft_body(target, old_item)
+    old_body = draft_body(target, old_item, kind=kind)
     old = ok(api.put(old_path, headers=first, json=old_body))
     photo, original = add_photo(api, first, old_path)
     mark_impeded(api, outbound, old_item, first)
@@ -151,7 +151,7 @@ def test_return_visit_preserves_old_draft_and_finishes_new_report(field, kind):
     _, new_item, current = plan(api, planner, [second_id], target)
     candidates = ok(api.get("/api/work-order-candidates", headers=planner))
     assert target not in {row["target"] for row in candidates}
-    new_body = draft_body(target, new_item)
+    new_body = draft_body(target, new_item, kind=kind)
     new_path = f"/api/reports/{uuid4()}"
     fresh = ok(api.put(new_path, headers=second, json=new_body))
     assert fresh["work_item_id"] == new_item
@@ -216,7 +216,7 @@ def test_stale_owner_cannot_delete_impeded_intervention_draft(field, kind):
     target, _ = intervention(api, admin, charger, kind, owner_id)
     order, item, _ = plan(api, admin, [owner_id, partner_id], target)
     path = f"/api/reports/{uuid4()}"
-    draft = ok(api.put(path, headers=owner, json=draft_body(target, item)))
+    draft = ok(api.put(path, headers=owner, json=draft_body(target, item, kind=kind)))
     photo, original = add_photo(api, owner, path)
 
     mark_impeded(api, order, item, partner)
@@ -276,7 +276,7 @@ def test_order_crew_can_resolve_corrected_uuid_after_missing_two_corrections(fie
     _, item, _ = plan(api, admin, [current_id], target)
     original_id = str(uuid4())
     path = f"/api/reports/{original_id}"
-    payload = draft_body(target, item)
+    payload = draft_body(target, item, kind=kind)
     ok(api.put(path, headers=current_crew, json=payload))
     _, photo_bytes = add_photo(api, current_crew, path)
     add_signature(api, current_crew, original_id, payload["payload"])
@@ -484,7 +484,7 @@ def test_individual_handoff_preserves_draft_and_serializes_competing_office_user
     target, path = intervention(api, admin, charger, "commissioning", old_owner)
     rid = str(uuid4())
     report_path = f"/api/reports/{rid}"
-    draft = draft_body(target)
+    draft = draft_body(target, kind="commissioning")
     ok(api.put(report_path, headers=outgoing, json=draft))
     photo, original = add_photo(api, outgoing, report_path)
     stale_metadata = job_summary(api, admin, target)["handoff"]
